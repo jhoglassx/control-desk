@@ -57,7 +57,7 @@ jobs:
               gdbus call --session -d com.controldesk.Shell -o /com/controldesk/Shell -m com.controldesk.Shell.List && break
               sleep 1
             done
-            export DISPLAY=${DISPLAY:-:0}
+            export DISPLAY=:0 XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
             cargo test --locked --test live -- --ignored' || { cat shell.log; exit 1; }
 
   installers:

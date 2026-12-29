@@ -36,7 +36,7 @@ fn lists_focuses_and_closes_real_windows() {
                 );
                 Command::new("powershell.exe").args(["-NoProfile", "-Command", &form]).spawn().unwrap()
             } else {
-                Command::new(std::env::var("LIVE_TERMINAL").unwrap_or("xterm".into())).args(["-T", title]).spawn().unwrap()
+                Command::new(std::env::var("LIVE_TERMINAL").unwrap_or("xterm".into())).args(["-T", title, "-e", "sleep", "60"]).spawn().unwrap()
             }
         })
         .collect();
