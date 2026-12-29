@@ -44,7 +44,10 @@ class AgentApiClient(
         }.body()
 
     suspend fun installedApps(baseUrl: String, token: String): InstalledAppsResponse =
-        httpClient.get("$baseUrl/apps/installed") { bearerAuth(token) }.body()
+        httpClient.get("$baseUrl/apps/installed") {
+            timeout { requestTimeoutMillis = 20_000 }
+            bearerAuth(token)
+        }.body()
 
     suspend fun browseFiles(baseUrl: String, token: String, request: BrowseFilesRequest): BrowseFilesResponse =
         httpClient.post("$baseUrl/files/browse") {
@@ -56,7 +59,7 @@ class AgentApiClient(
 
     suspend fun launchApp(baseUrl: String, token: String, request: AppLaunchRequest): ActionAck =
         httpClient.post("$baseUrl/apps/launch") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
+            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -64,7 +67,7 @@ class AgentApiClient(
 
     suspend fun closeApp(baseUrl: String, token: String, request: AppCloseRequest): ActionAck =
         httpClient.post("$baseUrl/apps/close") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
+            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(request)
@@ -122,5 +125,8 @@ class AgentApiClient(
 }
 
 private const val COMMAND_TIMEOUT_MS = 2_500L
+
+/** Opening an application that is not running can take several seconds. */
+private const val APP_TIMEOUT_MS = 10_000L
 
 fun agentBaseUrl(host: String, port: Int): String = "http://$host:$port"

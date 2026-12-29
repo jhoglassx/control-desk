@@ -32,22 +32,23 @@ class PairHostUseCase(
             return Result.failure(IllegalArgumentException("PIN deve ter pelo menos 4 caracteres"))
         }
         return runCatching {
-            val token = remote.pair(trimmedHost, portInt, trimmedPin)
+            val pairing = remote.pair(trimmedHost, portInt, trimmedPin)
+            val system = pairing.osType ?: osType
             val hosts = preferences.getHosts()
             val id = "$trimmedHost:$portInt"
             val existing = hosts.find { it.id == id }
             val paired = existing?.copy(
                 name = trimmedName,
-                osType = osType,
-                token = token,
+                osType = system,
+                token = pairing.token,
             ) ?: PairedHost(
                 id = id,
                 name = trimmedName,
                 host = trimmedHost,
                 port = portInt,
-                osType = osType,
+                osType = system,
                 sortOrder = hosts.size,
-                token = token,
+                token = pairing.token,
                 buttons = DefaultButtonTemplates.forNewHost(),
             )
             preferences.saveHost(paired)

@@ -147,7 +147,7 @@ class PinnedAppsViewModel(
                 }
                 .onFailure { error ->
                     _uiState.update {
-                        it.copy(isLoadingApps = false, appsError = error.message ?: "Não foi possível listar os apps do Mac")
+                        it.copy(isLoadingApps = false, appsError = error.message ?: "Não foi possível listar os apps do computador")
                     }
                 }
         }
@@ -161,7 +161,7 @@ class PinnedAppsViewModel(
                 .onSuccess { listing -> _uiState.update { it.copy(fileListing = listing, isLoadingFiles = false, filesError = null) } }
                 .onFailure { error ->
                     _uiState.update {
-                        it.copy(isLoadingFiles = false, filesError = error.message ?: "Não foi possível abrir as pastas do Mac")
+                        it.copy(isLoadingFiles = false, filesError = error.message ?: "Não foi possível abrir as pastas do computador")
                     }
                 }
         }

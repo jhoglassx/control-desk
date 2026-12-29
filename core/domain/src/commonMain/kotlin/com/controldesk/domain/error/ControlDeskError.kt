@@ -9,10 +9,10 @@ sealed class ControlDeskError(message: String) : Exception(message) {
         const val SESSION_EXPIRED =
             "Sessão expirada. Vá em + Parear, use o PIN do agente e pareie o PC de novo."
         const val AGENT_OFFLINE =
-            "Agente offline. Inicie no Mac: ./gradlew :agent:run"
+            "Agente offline. Abra o Control Desk no computador."
         const val EMPTY_WINDOWS =
-            "Nenhuma janela detectada. No Mac, permita Acessibilidade para o agente (foco nas janelas)."
+            "Nenhuma janela detectada. No computador, abra o Control Desk e permita o controle de janelas."
         const val ACCESSIBILITY_OFF =
-            "No Mac, ative Acessibilidade para ControlDeskAgent (Ajustes → Privacidade e Segurança)."
+            "No computador, abra o Control Desk e permita o controle de janelas."
     }
 }

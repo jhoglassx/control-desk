@@ -1,4 +1,4 @@
-> Atualização de 13/10/2026: o transporte preferencial é WebSocket. Para constantes atuais e limitações, consulte [architecture.md](architecture.md) e [review.md](review.md).
+> O transporte preferencial é WebSocket; consulte [architecture.md](architecture.md).
 
 # Control Desk — App mobile (Android / iOS)
 
@@ -25,7 +25,7 @@ O app mobile é o **painel remoto**: pareia com o agente desktop na LAN e contro
 
 ## 2. Navegação e telas
 
-Na tela Pair, “Buscar Macs na rede” executa descoberta mDNS (NSD no Android, Bonjour no iOS) por até oito segundos. Selecionar um agente preenche nome, host e porta; o usuário ainda informa o PIN de conexão temporário exibido pelo agente no Mac. No modo painel, o cartão de primeira configuração informa que o PIN administrativo inicial do app é `8741`, explica quando será pedido e diferencia os dois PINs. A entrada manual continua disponível.
+Na tela Pair, “Buscar computador na mesma rede” executa descoberta mDNS (NSD no Android, Bonjour no iOS) por até oito segundos. Selecionar um agente preenche nome, host e porta; o usuário ainda informa o PIN de conexão temporário exibido no computador. No modo painel, o cartão de primeira configuração informa que o PIN administrativo inicial do app é `8741`, explica quando será pedido e diferencia os dois PINs. A entrada manual continua disponível.
 
 Definida em `App.kt` — enum `AppScreen { Desk, Pair, PinnedApps }`.
 
@@ -125,7 +125,7 @@ Landscape (`compact`): ícone, título da janela e badge M{n}.
 
 `ControlShortcut` persiste os controles por host. `workspaceButtonsFor` reúne controles e apps na mesma grade; `AppLauncherTile` fornece o card e gestos de edição, com `AudioShortcutContent` para os knobs. Microfone e saída podem ser movidos, redimensionados, renomeados e removidos. Giro horário aumenta; anti-horário diminui; toque muta. Em edição, o card captura arraste para reorganizar.
 
-O cadastro MVI aceita ações de câmera/dispositivo por aplicativo ou URL, sempre executadas pelo agente. O editor oferece dispositivos e ações retornados pelo agente 1.1.14. As capacidades e limitações por sistema estão descrita em [device-shortcuts.md](device-shortcuts.md).
+O cadastro MVI aceita ações de câmera/dispositivo por aplicativo ou URL, sempre executadas pelo agente. O editor oferece dispositivos e ações retornados pelo agente. As capacidades e limitações por sistema estão descrita em [device-shortcuts.md](device-shortcuts.md).
 
 | Tile | Ação |
 |------|------|
@@ -280,7 +280,7 @@ O launcher permanece no grid. Com várias instâncias, o estado MVI oferece a li
 
 `DockShortcutProjector` associa janelas a `PairedHost.applicationShortcuts`. O ID do launcher permanece através de mudanças de título, índice, PID e ID Quartz. `appOrder`, `appGridPositions` e `appTileSizes` são lidos por esse ID; favoritos usam seu ID próprio. Não há reconciliação contínua de posição por título/PID.
 
-O agente macOS (`windowListerVersion` 25) informa a janela ativa e o monitor. A seleção pode mostrar várias janelas do mesmo app sem acrescentar cards à grade. Abas de navegador não substituem as janelas nativas na seleção do launcher. Detalhes e limitações estão em [shortcut-identity-review.md](shortcut-identity-review.md).
+O agente informa a janela ativa e o monitor. A seleção pode mostrar várias janelas do mesmo app sem acrescentar cards à grade. Abas de navegador não substituem as janelas nativas na seleção do launcher. Detalhes e limitações estão em [shortcut-identity-review.md](shortcut-identity-review.md).
 
 ### 5.9 Snapshots e ícones
 
@@ -293,7 +293,7 @@ Com cache, a UI conserva os launchers e exibe a falha. Após reiniciar sem conex
 ### 5.11 Hint lista vazia
 
 ```
-Nenhuma janela detectada. No Mac, permita Acessibilidade para o agente (foco nas janelas).
+Nenhuma janela detectada. No computador, abra o Control Desk e permita o controle de janelas.
 ```
 
 ---
@@ -341,7 +341,6 @@ Sem token → `ControlDeskError.Unauthorized`.
 |------------|---------|-----------|
 | Android | `control_desk_hosts.json` | `context.filesDir` |
 | iOS | `control_desk_hosts.json` | Documents |
-| JVM | `hosts.json` | `~/.control-desk/` |
 
 **Por host:** `id`, `name`, `host`, `port`, `osType`, `sortOrder`, **token**, `buttons[]`, `pinnedApps[]`.
 
@@ -353,7 +352,7 @@ O identificador Android mudou de `com.controldesk.app` para `js.controldesk` em 
 
 ### 8.2 Cache de ícones
 
-`control_desk_icon_cache_v2.json` — mapa `buttonId → base64`; o cache anterior é descartado para remover imagens corrompidas. No agente Mac, primeiro se extrai o ícone do bundle `.icns`, depois se tenta `NSWorkspace`; ícones pendentes são resolvidos num worker separado da consulta de janelas. Quando chegam, a grade conectada é atualizada pelo WebSocket e a imagem nova substitui uma entrada antiga no cache mobile.
+`control_desk_icon_cache_v2.json` — mapa `buttonId → base64`; o cache anterior é descartado para remover imagens corrompidas. Quando chegam ícones novos, a grade conectada é atualizada pelo WebSocket e a imagem nova substitui uma entrada antiga no cache mobile.
 
 `putIfAbsent` ao receber ícone novo; persistido em disco.
 
@@ -368,7 +367,7 @@ O identificador Android mudou de `com.controldesk.app` para `js.controldesk` em 
 | Situação | Mensagem / comportamento |
 |----------|--------------------------|
 | HTTP 401 | "Sessão expirada. Vá em + Parear, use o PIN do agente e pareie o PC de novo..." |
-| Conexão recusada | "Agente offline. Inicie no Mac: ./gradlew :agent:run" |
+| Conexão recusada | "Agente offline. Abra o Control Desk no computador." |
 | Outros | Mensagem da exceção ou genérica |
 
 **Transporte:** HTTP cleartext (sem TLS v1).

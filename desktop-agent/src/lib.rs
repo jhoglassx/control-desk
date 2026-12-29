@@ -10,6 +10,7 @@ pub mod model;
 pub mod platform;
 pub mod process;
 pub mod server;
+pub mod update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub type Result<T> = std::result::Result<T, String>;

@@ -15,7 +15,7 @@ class JsonRunningAppIconCache(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
-    private var memory: MutableMap<String, String> = readFromDisk().toMutableMap()
+    private val memory: MutableMap<String, String> = readFromDisk().toMutableMap()
 
     override suspend fun load(): Map<String, String> = mutex.withLock { memory.toMap() }
 
@@ -38,10 +38,6 @@ class JsonRunningAppIconCache(
     }
 
     override fun peek(buttonId: String): String? = memory[buttonId]
-
-    fun hydrate(snapshot: Map<String, String>) {
-        memory = snapshot.toMutableMap()
-    }
 
     private fun readFromDisk(): Map<String, String> {
         val raw = fileStore.readText(fileName) ?: return emptyMap()

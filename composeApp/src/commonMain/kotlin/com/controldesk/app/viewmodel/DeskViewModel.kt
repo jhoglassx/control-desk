@@ -597,10 +597,6 @@ class DeskViewModel(
         }
     }
 
-    fun onVolumeDown() = changeVolumeBy(-5)
-
-    fun onVolumeUp() = changeVolumeBy(5)
-
     fun onVolumeLevelChange(level: Int) {
         val host = _uiState.value.selectedHost ?: return
         val clamped = level.coerceIn(0, 100)
@@ -707,11 +703,6 @@ class DeskViewModel(
                     }
             }
         }
-    }
-
-    private fun changeVolumeBy(delta: Int) {
-        val next = (_uiState.value.volumeLevel + delta).coerceIn(0, 100)
-        onVolumeLevelChange(next)
     }
 
     private fun loadHost(host: PairedHost, showLoading: Boolean) {
@@ -1322,7 +1313,6 @@ class DeskViewModel(
         const val BURST_REFRESH_COUNT = 3
         const val PINNED_FOCUS_MAX_MS = 1200L
         const val ACTIVE_CONFIRM_POLLS = 1
-        const val HOST_SWITCH_SETTLE_MS = 0L
         const val MISSING_ICON_CHECK_EVERY = 5
         const val CLOSE_HOLD_MS = 1_500L
         val BLOCKED_QUIT = setOf(

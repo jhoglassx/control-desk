@@ -15,7 +15,8 @@ pub trait Platform: Send + Sync + 'static {
     fn os_name(&self) -> &'static str;
     /// Whether window control is available; `None` when the system has no such requirement.
     fn window_access(&self) -> Option<bool>;
-    /// Asks the system for window access and returns instructions for the user.
+    /// Opens the system's own request. The settings page explains the steps; the returned text is
+    /// only for something it cannot know in advance.
     fn request_window_access(&self) -> Result<String>;
     /// One row per window, plus one row for each running app without windows.
     fn windows(&self) -> Result<Vec<App>>;
@@ -28,7 +29,7 @@ pub trait Platform: Send + Sync + 'static {
     fn close_window(&self, window: &App) -> Result<()>;
     /// Opens an application by path or name, optionally with a project or document.
     fn open_app(&self, target: &str, project: Option<&str>) -> Result<()>;
-    /// Asks a process to quit, letting it prompt for unsaved work.
+    /// Asks an application to quit with all its windows, letting it prompt for unsaved work.
     fn quit_app(&self, app: &App) -> Result<()>;
     /// `browser` is one of `chrome`, `safari`, `firefox` or `edge`; `url` is already validated.
     fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()>;

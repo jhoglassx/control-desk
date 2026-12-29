@@ -1,5 +1,7 @@
 # Revisão do fluxo de atalhos — 15/10/2026
 
+> Registro histórico. As regras do app continuam válidas; as partes sobre o agente (`Mac*`, DMG, `:agent`) se referem ao agente em Kotlin, substituído por [desktop-agent](../desktop-agent/README.md).
+
 ## Resultado
 
 A persistência já existia. A causa estrutural era usar IDs temporários de janela como identidade dos cartões e tentar transferir tamanho/ordem entre título, índice AX, PID e Quartz ID. Os logs recebidos mostravam o tamanho salvo em `card:app-Visual Studio Code-dock`, mas a reconciliação partia de `app-Code-dock` com `oldSize=null`.

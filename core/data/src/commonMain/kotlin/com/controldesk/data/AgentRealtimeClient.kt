@@ -25,6 +25,7 @@ import io.ktor.websocket.readText
 import io.ktor.websocket.send
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,12 +50,15 @@ class AgentRealtimeClient(
 
     override fun connect(host: PairedHost, scope: CoroutineScope) {
         if (host.token.isBlank()) return
+        val previous = connectJob
         disconnect()
         connectJob = scope.launch {
+            previous?.join() // its cleanup must not touch the new session
             while (isActive) {
+                var ws: WebSocketSession? = null
                 try {
                     _connectionState.value = RealtimeConnectionState.Connecting
-                    val ws = httpClient.webSocketSession(agentWsUrl(host.host, host.port, host.token))
+                    ws = httpClient.webSocketSession(agentWsUrl(host.host, host.port, host.token))
                     session = ws
                     _connectionState.value = RealtimeConnectionState.Connected
                     for (frame in ws.incoming) {
@@ -64,6 +68,8 @@ class AgentRealtimeClient(
                 } catch (error: Throwable) {
                     ControlDeskLog.gateway.w { "websocket disconnected: ${error.message}" }
                 } finally {
+                    // Without this the socket stays open and the agent keeps serving it.
+                    ws?.cancel()
                     session = null
                     requests.failPending("disconnected")
                     _connectionState.value = RealtimeConnectionState.Disconnected
@@ -88,6 +94,7 @@ class AgentRealtimeClient(
                     type = WsMessageType.LAUNCH,
                     launch = button.toLaunchRequest(),
                 ),
+                APP_TIMEOUT_MS,
             ).apps,
         )
 
@@ -98,6 +105,7 @@ class AgentRealtimeClient(
                     type = WsMessageType.CLOSE,
                     close = button.toCloseRequest(),
                 ),
+                APP_TIMEOUT_MS,
             ).apps,
         )
 
@@ -124,9 +132,9 @@ class AgentRealtimeClient(
         request(WsClientMessage(type = WsMessageType.MIC, mic = MicRequest(mute = mute, toggle = toggle, level = level)))
     }
 
-    private suspend fun request(message: WsClientMessage): WsServerMessage {
+    private suspend fun request(message: WsClientMessage, timeoutMillis: Long = REQUEST_TIMEOUT_MS): WsServerMessage {
         val ws = session ?: throw RealtimeUnavailableException()
-        return requests.execute(message, REQUEST_TIMEOUT_MS) { request ->
+        return requests.execute(message, timeoutMillis) { request ->
             ws.send(Frame.Text(AgentJson.encodeToString(request)))
         }
     }
@@ -194,6 +202,9 @@ class AgentRealtimeClient(
     private companion object {
         const val RECONNECT_MS = 500L
         const val REQUEST_TIMEOUT_MS = 2_500L
+
+        /** Opening an application that is not running can take several seconds. */
+        const val APP_TIMEOUT_MS = 10_000L
     }
 }
 

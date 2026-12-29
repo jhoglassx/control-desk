@@ -80,7 +80,7 @@ fun WorkspacePanel(
         .joinToString(" · ") { entry -> "M${entry.key}: ${entry.value.size}" }
     Column(modifier.fillMaxSize()) {
         if (!compact) {
-            Text("Apps no Mac", color = DeskColors.TextPrimary, fontSize = 16.sp)
+            Text("Apps no computador", color = DeskColors.TextPrimary, fontSize = 16.sp)
         }
         Text(
             when {

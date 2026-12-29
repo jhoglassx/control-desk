@@ -2,7 +2,7 @@
 use control_desk_agent::agent::Agent;
 use control_desk_agent::auth::Auth;
 use control_desk_agent::logging::log;
-use control_desk_agent::{autostart, files, logging, platform, process, server, Result, VERSION};
+use control_desk_agent::{autostart, files, logging, platform, process, server, update, Result, VERSION};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,31 +73,74 @@ fn open_settings(port: u16) {
     }
 }
 
-fn already_running(port: u16) -> bool {
+/// Calls the agent that already owns the port, if any.
+fn ask(port: u16, method: &str, path: &str) -> Option<serde_json::Value> {
     use std::io::{Read, Write};
     let address = ([127, 0, 0, 1], port).into();
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let _ = stream.write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let request = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
     let mut text = String::new();
-    let _ = stream.take(4096).read_to_string(&mut text);
-    text.contains("windowListerVersion")
+    let _ = stream.take(16_384).read_to_string(&mut text);
+    serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()
+}
+
+/// Makes room for this version. Returns false when the agent already running should stay.
+fn take_over(port: u16) -> bool {
+    let Some(health) = ask(port, "GET", "/health").filter(|h| h["windowListerVersion"].is_number()) else {
+        return true;
+    };
+    let version = health["version"].as_str().unwrap_or_default();
+    if !update::newer(VERSION, version) {
+        return false;
+    }
+    if health["features"].is_array() {
+        ask(port, "POST", "/setup/quit");
+    } else {
+        #[cfg(target_os = "macos")]
+        if !(update::installed() && autostart::retire_previous_agent()) {
+            return false;
+        }
+        #[cfg(not(target_os = "macos"))]
+        return false;
+    }
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// Someone who just installed expects it to keep working after a restart. It can be turned off
+/// on the settings page, and that choice is kept.
+fn first_run(dir: &std::path::Path) {
+    let marker = dir.join("autostart-chosen");
+    if update::installed() && !marker.exists() && autostart::set(true).is_ok() {
+        let _ = std::fs::write(marker, "");
+    }
 }
 
 fn run(open: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if platform::macos::opened_outside_applications() {
+        return Ok(());
+    }
     let port = std::env::var("CONTROL_DESK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8741);
     let bind = std::env::var("CONTROL_DESK_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let dir = files::data_dir();
     let auth = Arc::new(Auth::open(&dir)?);
     logging::init(dir.join("agent-native.log"));
-    if already_running(port) {
+    if !take_over(port) {
         if open {
             open_settings(port);
         }
         return Err(format!("já existe um agente na porta {port}"));
     }
+    first_run(&dir);
+    update::watch(move || open_settings(port));
     let agent = Agent::new(platform::native()?);
     let network = std::thread::spawn(move || -> Result<()> {
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
@@ -114,11 +157,9 @@ fn run(open: bool) -> Result<()> {
             server::serve(server::Context::new(agent, auth, port), listener).await
         })
     });
-    // macOS only refreshes NSWorkspace while the main thread runs its event loop.
+    // macOS only refreshes NSWorkspace, and reports clicks on the app's icon, on the main thread.
     #[cfg(target_os = "macos")]
-    while !network.is_finished() {
-        platform::macos::run_loop(0.5);
-    }
+    platform::macos::run_app(move || open_settings(port), || network.is_finished());
     network.join().unwrap_or_else(|_| Err("o servidor parou".into()))
 }
 

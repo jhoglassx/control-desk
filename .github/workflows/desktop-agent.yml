@@ -1,10 +1,11 @@
 name: desktop-agent
 on:
   push:
-    branches: [main]
-    paths: ["desktop-agent/**", "agent/native/macos/**", ".github/workflows/desktop-agent.yml"]
+    branches: [main, "feat/**"]
+    tags: ["agent-v*"]
+    paths: ["desktop-agent/**", ".github/workflows/desktop-agent.yml"]
   pull_request:
-    paths: ["desktop-agent/**", "agent/native/macos/**", ".github/workflows/desktop-agent.yml"]
+    paths: ["desktop-agent/**", ".github/workflows/desktop-agent.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,16 +35,6 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -qy xvfb openbox xterm
           xvfb-run -a bash -c 'openbox & sleep 2; cargo test --locked --test live -- --ignored'
-      - name: Build
-        run: if [ "$RUNNER_OS" = macOS ]; then packaging/macos/build-app.sh && tar -C target -czf target/ControlDeskAgent-macos.tar.gz ControlDeskAgent.app; else cargo build --release --locked; fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: control-desk-agent-${{ matrix.os }}
-          if-no-files-found: error
-          path: |
-            desktop-agent/target/ControlDeskAgent-macos.tar.gz
-            desktop-agent/target/release/control-desk-agent
-            desktop-agent/target/release/control-desk-agent.exe
 
   gnome-wayland:
     runs-on: ubuntu-24.04
@@ -68,3 +59,115 @@ jobs:
             done
             export DISPLAY=${DISPLAY:-:0}
             cargo test --locked --test live -- --ignored' || { cat shell.log; exit 1; }
+
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, file: ControlDesk-Mac.dmg }
+          - { os: windows-latest, file: ControlDesk-Windows.exe }
+          - { os: ubuntu-22.04, file: ControlDesk-Ubuntu.deb }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CONTROL_DESK_PORT: 18755
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#agent-v}\"" Cargo.toml
+
+      - name: Apple certificate
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then echo "::warning::Sem certificado da Apple: o Mac bloqueará a primeira abertura"; exit 0; fi
+          keychain="$RUNNER_TEMP/sign.keychain-db"; password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/sign.p12"
+          security import "$RUNNER_TEMP/sign.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security default-keychain -s "$keychain"
+          xcrun notarytool store-credentials control-desk --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APP_PASSWORD" --keychain "$keychain"
+          echo "CONTROL_DESK_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "CONTROL_DESK_NOTARY_PROFILE=control-desk" >> "$GITHUB_ENV"
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          packaging/macos/build-dmg.sh
+          packaging/macos/test-update.sh
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install innosetup -y --no-progress
+          cargo build --release --locked
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DVersion=$version" 'packaging\windows\installer.iss'
+      - name: Build (Ubuntu)
+        if: runner.os == 'Linux'
+        run: packaging/linux/build-deb.sh
+
+      - name: Install, open and update like a user (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = "$env:ProgramFiles\Control Desk\control-desk-agent.exe"
+          foreach ($round in 1, 2) { # the second round installs over the running agent
+            Start-Process target\ControlDesk-Windows.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+            if (-not (Test-Path $exe)) { throw 'not installed' }
+            if (-not (Get-Process control-desk-agent -ErrorAction SilentlyContinue)) { Start-Process $exe -ArgumentList run }
+            Invoke-RestMethod http://127.0.0.1:18755/health -MaximumRetryCount 20 -RetryIntervalSec 1
+          }
+          Get-NetFirewallRule -DisplayName 'Control Desk'
+          Start-Process "$env:ProgramFiles\Control Desk\unins000.exe" -ArgumentList '/VERYSILENT' -Wait
+          Start-Sleep 3
+          if (Get-Process control-desk-agent -ErrorAction SilentlyContinue) { throw 'still running' }
+      - name: Install and open like a user (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy "$PWD/target/ControlDesk-Ubuntu.deb" xvfb
+          xvfb-run -a control-desk-agent run &
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:18755/health
+          test -f ~/.config/autostart/control-desk-agent.desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: desktop-agent/target/${{ matrix.file }}
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, gnome-wayland, installers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-v*-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" ControlDesk-* --repo "$GITHUB_REPOSITORY" $kind \
+            --title "Control Desk ${GITHUB_REF_NAME#agent-v}" --generate-notes

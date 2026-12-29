@@ -32,7 +32,6 @@ data class DeskUiState(
     val buttons: List<GridButton> = emptyList(),
     val cachedButtons: Map<String, List<GridButton>> = emptyMap(),
     val cachedListHints: Map<String, String?> = emptyMap(),
-    val isExecuting: Boolean = false,
     val isLoadingApps: Boolean = false,
     val isReorganizingApps: Boolean = false,
     val selectedAppIdForReorder: String? = null,

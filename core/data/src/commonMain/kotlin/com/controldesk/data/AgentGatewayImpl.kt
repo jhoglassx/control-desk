@@ -36,7 +36,7 @@ class AgentGatewayImpl(
         val response = api.devices(host.baseUrl(), host.token)
         com.controldesk.domain.model.DeviceCatalog(response.devices.mapNotNull(::mapDevice), response.diagnostics)
     } } catch (error: ControlDeskError.Generic) {
-        if (error.message?.contains("(404)") == true) throw ControlDeskError.Generic("Agente desatualizado. Instale o Control Desk Agent 1.1.13 ou superior para listar dispositivos.")
+        if (error.message?.contains("(404)") == true) throw ControlDeskError.Generic("Control Desk desatualizado no computador. Atualize-o para listar dispositivos.")
         throw error
     }
 
@@ -47,10 +47,7 @@ class AgentGatewayImpl(
                 com.controldesk.protocol.DeviceActionRequest(command.deviceId, command.action.name, command.booleanValue, command.level))
         } catch (error: ResponseException) {
             if (error.response.status == HttpStatusCode.Unauthorized) throw error
-            val message = runCatching {
-                com.controldesk.protocol.AgentJson.parseToJsonElement(error.response.bodyAsText()).jsonObject["message"]?.jsonPrimitive?.content
-            }.getOrNull()
-            throw ControlDeskError.Generic(message ?: "O agente recusou o comando de dispositivo (${error.response.status.value}).")
+            throw ControlDeskError.Generic(agentMessage(error) ?: "O agente recusou o comando de dispositivo (${error.response.status.value}).")
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Throwable) {
             if (isOffline(error)) throw ControlDeskError.Generic("Não foi possível confirmar a ação no dispositivo. Atualize o estado antes de tentar novamente.")
@@ -91,7 +88,7 @@ class AgentGatewayImpl(
         }
     } catch (error: ControlDeskError.Generic) {
         if (error.message?.contains("(404)") == true) {
-            throw ControlDeskError.Generic("Agente do Mac desatualizado. Atualize o Control Desk Agent no Mac para carregar os apps fixos.")
+            throw ControlDeskError.Generic("Control Desk desatualizado no computador. Atualize-o para carregar os apps fixos.")
         }
         throw error
     }
@@ -200,7 +197,13 @@ class AgentGatewayImpl(
         if (host.token.isBlank()) throw ControlDeskError.Unauthorized()
     }
 
-    private inline fun <T> mapErrors(block: () -> T): T {
+    /** The agent explains refusals in Portuguese, e.g. a browser that is not installed. */
+    private suspend fun agentMessage(error: ResponseException): String? = runCatching {
+        com.controldesk.protocol.AgentJson.parseToJsonElement(error.response.bodyAsText())
+            .jsonObject["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private suspend inline fun <T> mapErrors(block: () -> T): T {
         try {
             return block()
         } catch (error: ControlDeskError) {
@@ -209,7 +212,7 @@ class AgentGatewayImpl(
             if (error.response.status == HttpStatusCode.Unauthorized) {
                 throw ControlDeskError.Unauthorized()
             }
-            throw ControlDeskError.Generic("Erro do agente (${error.response.status.value})")
+            throw ControlDeskError.Generic(agentMessage(error) ?: "Erro do agente (${error.response.status.value})")
         } catch (error: CancellationException) {
             // Host changes and screen refreshes intentionally cancel stale requests.
             // Preserve structured concurrency and avoid reporting them as agent failures.

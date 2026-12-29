@@ -174,7 +174,7 @@ fn store_apps() -> Vec<(String, String)> {
     found
 }
 
-fn execute(file: &str, arguments: Option<&str>) -> Result<()> {
+pub fn execute(file: &str, arguments: Option<&str>) -> Result<()> {
     let file = wide(file);
     let arguments = arguments.map(wide);
     let parameters = arguments.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
@@ -254,7 +254,7 @@ impl Platform for Windows {
     }
 
     fn request_window_access(&self) -> Result<String> {
-        Ok("O Windows não exige permissão para controlar janelas.".into())
+        Ok(String::new())
     }
 
     fn windows(&self) -> Result<Vec<App>> {
@@ -403,7 +403,12 @@ impl Platform for Windows {
     }
 
     fn quit_app(&self, app: &App) -> Result<()> {
-        self.close_window(app)
+        // Programs end when their last window closes.
+        let mut outcome = Ok(());
+        for window in self.windows()?.iter().filter(|w| w.pid == app.pid) {
+            outcome = outcome.and(self.close_window(window));
+        }
+        outcome
     }
 
     fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()> {
@@ -640,13 +645,27 @@ mod camera {
     const MODES: [(&str, &str); 3] =
         [("FOCUS", "focusMode"), ("EXPOSURE", "exposureMode"), ("WHITE_BALANCE", "whiteBalanceMode")];
     const DISCOVER: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-        $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
         $rows=@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -eq 'Camera' -or ($_.Class -eq 'Image' -and $_.Service -eq 'usbvideo') } | ForEach-Object { \
-        [pscustomobject]@{id=$_.InstanceId;name=$_.FriendlyName;disabled=($_.Problem -eq 'CM_PROB_DISABLED' -or [int]$_.ConfigManagerErrorCode -eq 22);admin=$admin} }); \
+        [pscustomobject]@{id=$_.InstanceId;name=$_.FriendlyName;disabled=($_.Problem -eq 'CM_PROB_DISABLED' -or [int]$_.ConfigManagerErrorCode -eq 22)} }); \
         ConvertTo-Json -InputObject $rows -Compress";
 
     fn powershell(script: &str) -> Result<String> {
         process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script], Duration::from_secs(12))
+    }
+
+    /// Runs one command as administrator after the user accepts the Windows confirmation.
+    fn elevated(command: &str) -> Result<()> {
+        use base64::Engine;
+        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $p=Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru \
+             -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {encoded}'; exit $p.ExitCode"
+        );
+        let arguments = ["-NoProfile", "-NonInteractive", "-Command", &script];
+        process::run("powershell.exe", &arguments, Duration::from_secs(80))
+            .map(|_| ())
+            .map_err(|_| "Não foi confirmado no computador ou o Windows recusou a alteração".into())
     }
 
     /// `\\?\usb#vid_1&mi_0#6&a#{class}\global` names the PnP instance `USB\VID_1&MI_0\6&A`.
@@ -721,7 +740,6 @@ mod camera {
             .iter()
             .filter_map(|row| {
                 let id = row["id"].as_str()?;
-                let admin = row["admin"].as_bool() == Some(true);
                 let mut device = Device {
                     id: format!("{ADAPTER}:{id}"),
                     name: row["name"].as_str().unwrap_or("Câmera").into(),
@@ -730,11 +748,8 @@ mod camera {
                     enabled: row["disabled"].as_bool().map(|d| !d),
                     ..Default::default()
                 };
-                if admin {
-                    device.capabilities.push("SET_ENABLED".into());
-                } else {
-                    device.notice = Some("Para ligar e desligar esta câmera, abra o agente como administrador.".into());
-                }
+                device.capabilities.push("SET_ENABLED".into());
+                device.notice = Some("Ao ligar ou desligar, o Windows pede confirmação no computador.".into());
                 if let Some((_, filter)) = filters.iter().find(|f| f.0 == id.to_uppercase()) {
                     for (mode, key) in MODES {
                         if let Some((_, flags)) = read(filter, mode) {
@@ -754,8 +769,10 @@ mod camera {
         if action == "SET_ENABLED" {
             let verb = if value == Some(true) { "Enable" } else { "Disable" };
             let id = id.replace('\'', "''");
-            return powershell(&format!("{verb}-PnpDevice -InstanceId '{id}' -Confirm:$false -ErrorAction Stop"))
-                .map(|_| ());
+            let command = format!(
+                "try {{ {verb}-PnpDevice -InstanceId '{id}' -Confirm:$false -ErrorAction Stop }} catch {{ exit 1 }}"
+            );
+            return elevated(&command);
         }
         let (mode, state) = action.rsplit_once('_').ok_or("Ação de câmera inválida")?;
         let filters = filters().map_err(fail)?;

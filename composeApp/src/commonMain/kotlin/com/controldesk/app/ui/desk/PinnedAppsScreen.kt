@@ -160,7 +160,7 @@ private fun PinnedAppsListScreen(
                 if (state.isLoadingApps) {
                     Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("  Carregando apps do Mac…", color = DeskColors.TextMuted)
+                        Text("  Carregando apps do computador…", color = DeskColors.TextMuted)
                     }
                 }
                 state.appsError?.let { error ->
@@ -261,7 +261,7 @@ private fun MacPathPickerScreen(
         if (state.isLoadingFiles) {
             Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text("  Abrindo pastas do Mac…", color = DeskColors.TextMuted)
+                Text("  Abrindo pastas do computador…", color = DeskColors.TextMuted)
             }
         }
         state.filesError?.let { error -> Text(error, color = DeskColors.Warning, modifier = Modifier.padding(vertical = 12.dp)) }

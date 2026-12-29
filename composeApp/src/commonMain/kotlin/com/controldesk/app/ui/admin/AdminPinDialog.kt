@@ -41,7 +41,7 @@ fun AdminPinDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Ele não é o PIN de conexão do Mac. Para parear, use o PIN temporário de 6 dígitos exibido na janela Control Desk Agent.",
+                    "Ele não é o PIN de conexão do computador. Para parear, use o PIN temporário de 6 dígitos exibido na página do Control Desk.",
                     color = DeskColors.TextMuted,
                 )
                 Spacer(Modifier.height(12.dp))

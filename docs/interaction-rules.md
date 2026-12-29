@@ -155,7 +155,7 @@ O mobile é otimista; o agente deve ser **rápido** para a confirmação chegar 
 
 **Regras do agente:**
 
-- Hot path sem logs excessivos, sem AppleScript lento repetido no mesmo request
+- Hot path sem logs excessivos, sem consultas lentas repetidas no mesmo request
 - Listagem com `icons=0` deve ser prioridade para sync rápido
 - Comando de foco/volume **não** deve esperar listagem de apps
 - Um único processo headless — sem fila artificial de comandos
@@ -234,4 +234,4 @@ O mobile é otimista; o agente deve ser **rápido** para a confirmação chegar 
 
 ## Transporte atual
 
-O WebSocket é preferencial. Polling de apps/áudio e burst de confirmação são usados quando ele não está conectado. No modo conectado, o loop de apps acorda a cada 5 s para verificar ícones, com checagem a cada cinco ciclos; o loop de áudio aguarda 8 s e pula a leitura HTTP. O hold de áudio após finalizar o ajuste é de 1.200 ms. Metas de latência deste documento são objetivos de UX, não medições. Veja [architecture.md](architecture.md) e [review.md](review.md).
+O WebSocket é preferencial. Polling de apps/áudio e burst de confirmação são usados quando ele não está conectado. No modo conectado, o loop de apps acorda a cada 5 s para verificar ícones, com checagem a cada cinco ciclos; o loop de áudio aguarda 8 s e pula a leitura HTTP. O hold de áudio após finalizar o ajuste é de 1.200 ms. Metas de latência deste documento são objetivos de UX, não medições. Veja [architecture.md](architecture.md).

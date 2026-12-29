@@ -148,6 +148,7 @@ async fn start() -> Setup {
             window("Code", 10, "a", "one", true),
             window("Code", 10, "b", "two", false),
             window("Google Chrome", 20, "c", "Docs", false),
+            window("Knowledge", 30, "d", "Notes", false),
         ]),
         audio: Mutex::new(vec![
             device("out", AUDIO_OUTPUT, &["SET_LEVEL", "SET_MUTED"]),
@@ -243,11 +244,11 @@ async fn lists_windows_with_pins_and_icons() {
     let (status, reply) = s.call(&token, "GET", "/apps/running?icons=1", json!({})).await;
     assert_eq!(status, 200);
     let apps = reply["apps"].as_array().unwrap();
-    assert_eq!(apps.len(), 4);
+    assert_eq!(apps.len(), 5);
     assert_eq!((&apps[0]["isDockPinned"], &apps[0]["dockIndex"]), (&json!(true), &json!(0)));
     assert_eq!(apps[0]["iconBase64"], "AQID");
-    assert_eq!((&apps[3]["appName"], &apps[3]["isVisible"]), (&json!("Mail"), &json!(false)));
-    assert!(apps[3].get("pid").is_none(), "absent values are omitted, not null");
+    assert_eq!((&apps[4]["appName"], &apps[4]["isVisible"]), (&json!("Mail"), &json!(false)));
+    assert!(apps[4].get("pid").is_none(), "absent values are omitted, not null");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -277,7 +278,7 @@ async fn commands_reach_exactly_the_requested_window() {
 
     let (_, reply) = close(json!({"target":"Code","stableWindowId":"b","pid":10})).await;
     assert_eq!(s.last(), "close b");
-    assert_eq!(reply["apps"].as_array().unwrap().len(), 3);
+    assert_eq!(reply["apps"].as_array().unwrap().len(), 4);
     assert_eq!(close(json!({"target":"Code"})).await.0, 200);
     assert_eq!(s.last(), "quit Code");
 }
@@ -297,6 +298,11 @@ async fn browser_input_cannot_become_a_command() {
     assert_eq!(s.last(), "url https://example.com/?a=1&b=2 Some(\"chrome\")");
     assert_eq!(s.call(&token, "POST", "/browser/tabs/switch", json!({"action":"next"})).await.0, 200);
     assert_eq!(s.last(), "keys Tab");
+    assert_eq!(s.call(&token, "POST", "/browser/close", json!({})).await.0, 200);
+    assert_eq!(s.last(), "quit Google Chrome");
+    let before = s.log.lock().unwrap().len();
+    assert_eq!(s.call(&token, "POST", "/browser/close", json!({"browser":"edge"})).await.0, 200);
+    assert_eq!(s.log.lock().unwrap().len(), before, "another application is never closed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

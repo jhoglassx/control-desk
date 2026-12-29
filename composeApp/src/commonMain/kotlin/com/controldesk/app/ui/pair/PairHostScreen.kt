@@ -66,18 +66,18 @@ fun PairHostScreen(
         TextButton(onClick = onBack, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp)) {
             Text("←  Voltar", color = DeskColors.TextMuted)
         }
-        Text("Conecte seu Mac", color = DeskColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+        Text("Conecte seu computador", color = DeskColors.TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "Instale o agente no computador. Depois, encontre-o na rede e informe o PIN que aparece no Mac.",
+            "Instale o Control Desk no computador. Depois, encontre-o na rede e informe o PIN que aparece nele.",
             color = DeskColors.TextMuted,
             style = MaterialTheme.typography.bodyMedium,
         )
         Spacer(Modifier.height(20.dp))
 
-        PairStepCard(number = "1", title = "Agente instalado no Mac?") {
+        PairStepCard(number = "1", title = "Instale no computador") {
             Text(
-                "Abra Control Desk Agent. Ele fica ativo em segundo plano e mostra um PIN temporário para conectar este celular.",
+                "No Mac, Windows ou Ubuntu, acesse github.com/jhoglassx/control-desk, baixe o instalador e abra o Control Desk. Ele mostra o PIN para conectar este celular.",
                 color = DeskColors.TextMuted,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -90,7 +90,7 @@ fun PairHostScreen(
                     CircularProgressIndicator(Modifier.padding(end = 10.dp), color = DeskColors.Accent, strokeWidth = 2.dp)
                     Text("Procurando na rede…", color = DeskColors.Accent)
                 } else {
-                    Text("⌕  Buscar Mac na mesma rede", color = DeskColors.Accent, fontWeight = FontWeight.Medium)
+                    Text("⌕  Buscar computador na mesma rede", color = DeskColors.Accent, fontWeight = FontWeight.Medium)
                 }
             }
             if (uiState.discoveredAgents.isNotEmpty()) {
@@ -109,15 +109,15 @@ fun PairHostScreen(
                     }
                 }
             } else if (uiState.isDiscovering) {
-                Text("Mantenha o celular e o Mac na mesma rede Wi‑Fi.", color = DeskColors.TextMuted, fontSize = 12.sp)
+                Text("Mantenha o celular e o computador na mesma rede Wi‑Fi.", color = DeskColors.TextMuted, fontSize = 12.sp)
             } else {
-                Text("Celular e Mac precisam estar na mesma rede Wi‑Fi.", color = DeskColors.TextMuted, fontSize = 12.sp)
+                Text("Celular e computador precisam estar na mesma rede Wi‑Fi.", color = DeskColors.TextMuted, fontSize = 12.sp)
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        PairStepCard(number = "2", title = "Digite o PIN do Mac") {
-            Text("Encontre o PIN de 6 dígitos na janela do agente e digite-o aqui.", color = DeskColors.TextMuted, fontSize = 13.sp)
+        PairStepCard(number = "2", title = "Digite o PIN do computador") {
+            Text("Encontre o PIN de 6 dígitos na página do Control Desk e digite-o aqui.", color = DeskColors.TextMuted, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = uiState.pin,
@@ -148,8 +148,8 @@ fun PairHostScreen(
             OutlinedTextField(
                 value = uiState.host,
                 onValueChange = onHostChange,
-                label = { Text("Endereço do Mac") },
-                supportingText = { Text("Ex.: IP exibido pelo agente. Porta padrão: 8741.") },
+                label = { Text("Endereço do computador") },
+                supportingText = { Text("Ex.: IP exibido no computador. Porta padrão: 8741.") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
             )
@@ -177,7 +177,7 @@ fun PairHostScreen(
                 Text("Para abrir o Control Desk ao ligar o aparelho, defina-o como app inicial nas configurações do Android.", color = DeskColors.TextMuted, fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Na primeira configuração, o PIN administrativo inicial é 8741. Depois de parear o primeiro Mac, ele será pedido para adicionar ou remover computadores. É diferente do PIN temporário de conexão exibido no Mac.",
+                    "Na primeira configuração, o PIN administrativo inicial é 8741. Depois de parear o primeiro computador, ele será pedido para adicionar ou remover computadores. É diferente do PIN temporário de conexão exibido no computador.",
                     color = DeskColors.TextMuted,
                     fontSize = 13.sp,
                 )
@@ -200,7 +200,7 @@ fun PairHostScreen(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) {
-            Text(if (uiState.isPairing) "Conectando…" else "Conectar ao Mac", fontWeight = FontWeight.SemiBold)
+            Text(if (uiState.isPairing) "Conectando…" else "Conectar", fontWeight = FontWeight.SemiBold)
         }
 
         if (uiState.hosts.isNotEmpty()) {

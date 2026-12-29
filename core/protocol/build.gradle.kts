@@ -1,15 +1,11 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.kotlinSerialization)
 }
 
 kotlin {
-    jvmToolchain(17)
-    jvm {
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
-    }
+    jvmToolchain(21)
+    jvm()
     iosX64()
     iosArm64()
     iosSimulatorArm64()

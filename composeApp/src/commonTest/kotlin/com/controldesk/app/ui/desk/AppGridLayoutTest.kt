@@ -13,61 +13,6 @@ class AppGridLayoutTest {
     }
 
     @Test
-    fun rowsKeepAllTilesInEqualWidthTracksAndPadOnlyTheLastRow() {
-        assertEquals(4, appGridRowCount(appCount = 14, columns = 4))
-        assertEquals(4, appGridRowCount(appCount = 14, columns = 4, systemTileCount = 0))
-        assertEquals(1, appGridRowCount(appCount = 0, columns = 4))
-        assertEquals(16, appGridRowCount(appCount = 14, columns = 0))
-    }
-
-    @Test
-    fun movingAnyAppUsesItsGridPositionAndKeepsAllAppsInRange() {
-        assertEquals(1, appDropTarget(sourceTileIndex = 2, rowDelta = 0, columnDelta = 1, columns = 4, appCount = 4))
-        assertEquals(3, appDropTarget(sourceTileIndex = 2, rowDelta = 1, columnDelta = 0, columns = 4, appCount = 4))
-        assertEquals(0, appDropTarget(sourceTileIndex = 3, rowDelta = 0, columnDelta = -1, columns = 4, appCount = 4))
-        assertEquals(2, appDropTarget(sourceTileIndex = 5, rowDelta = 0, columnDelta = -1, columns = 4, appCount = 4))
-        assertEquals(null, appDropTarget(sourceTileIndex = 2, rowDelta = 0, columnDelta = 0, columns = 4, appCount = 1))
-    }
-
-    @Test
-    fun resizedTilesReserveTheirWidthAndHeightBeforePlacingFollowingRows() {
-        val positions = placeTiles(
-            listOf(
-                TileSpan(),
-                TileSpan(),
-                TileSpan(columns = 2, rows = 2),
-                TileSpan(),
-            ),
-            columns = 4,
-        )
-
-        assertEquals(2, positions[2].column)
-        assertEquals(0, positions[2].row)
-        assertEquals(2, positions[3].row)
-        assertEquals(0, positions[3].column)
-    }
-
-    @Test
-    fun reorderTargetUsesOccupiedCellsForResizedShortcuts() {
-        val spans = listOf(
-            TileSpan(), TileSpan(),
-            TileSpan(columns = 2), TileSpan(), TileSpan(), TileSpan(),
-        )
-
-        assertEquals(
-            2,
-            appDropTarget(
-                sourceTileIndex = 5,
-                rowDelta = 0,
-                columnDelta = -1,
-                columns = 4,
-                appCount = 4,
-                tileSpans = spans,
-            ),
-        )
-    }
-
-    @Test
     fun gridUsesSavedPositionsAsOrderAndAlwaysPacksCards() {
         val spans = listOf(TileSpan(), TileSpan(), TileSpan(), TileSpan())
         val positions = placeTilesInGrid(

@@ -59,7 +59,7 @@ class PairHostViewModel(
         discovery = runCatching {
             agentDiscovery.start { agents -> _uiState.update { it.copy(discoveredAgents = agents) } }
         }.onFailure { error ->
-            _uiState.update { it.copy(isDiscovering = false, errorMessage = error.message ?: "Falha ao buscar Macs na rede") }
+            _uiState.update { it.copy(isDiscovering = false, errorMessage = error.message ?: "Falha ao buscar computadores na rede") }
         }.getOrNull()
         viewModelScope.launch {
             delay(DISCOVERY_WINDOW_MS)
@@ -77,7 +77,6 @@ class PairHostViewModel(
                 name = agent.name,
                 host = agent.host,
                 port = agent.port.toString(),
-                osType = OsType.MACOS,
                 isDiscovering = false,
                 errorMessage = null,
             )

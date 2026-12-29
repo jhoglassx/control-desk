@@ -26,6 +26,5 @@ class AgentDtosTest {
         val request = BrowserTabSwitchRequest(value = "Gmail")
         assertEquals("chrome", request.browser)
         assertEquals("select", request.action)
-        assertEquals(true, request.focusFirst)
     }
 }

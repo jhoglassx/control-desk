@@ -2,6 +2,7 @@ package com.controldesk.domain.repository
 
 import com.controldesk.domain.model.AudioState
 import com.controldesk.domain.model.GridButton
+import com.controldesk.domain.model.OsType
 import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.model.RunningApp
 import com.controldesk.domain.model.PinnedAppShortcut
@@ -40,8 +41,11 @@ interface AgentGateway {
     suspend fun setMic(host: PairedHost, mute: Boolean? = null, toggle: Boolean = false, level: Int? = null)
 }
 
+/** [osType] is null when the agent does not say which system it runs on. */
+data class PairingResult(val token: String, val osType: OsType? = null)
+
 interface PairHostRemote {
-    suspend fun pair(host: String, port: Int, pin: String): String
+    suspend fun pair(host: String, port: Int, pin: String): PairingResult
 }
 
 interface RunningAppIconCache {

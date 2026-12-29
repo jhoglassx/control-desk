@@ -7,9 +7,6 @@ data class HealthResponse(
     val ok: Boolean = true,
     val version: String = "1.1.0",
     val os: String? = null,
-    val windowListerVersion: Int? = null,
-    val deviceCatalogVersion: Int = 0,
-    val buildId: String? = null,
     val accessibilityEnabled: Boolean? = null,
 )
 
@@ -90,7 +87,6 @@ data class BrowserTabSwitchRequest(
     val action: String = "select",
     val value: String? = null,
     val windowIndex: Int? = null,
-    val focusFirst: Boolean = true,
 )
 
 @Serializable
@@ -104,19 +100,7 @@ data class VolumeRequest(
 data class MicRequest(
     val mute: Boolean? = null,
     val toggle: Boolean = false,
-    val inputDelta: Int? = null,
     val level: Int? = null,
-)
-
-@Serializable
-data class SetupResponse(
-    val ok: Boolean = true,
-    val port: Int,
-    val pin: String? = null,
-    val backgroundService: Boolean = true,
-    val accessibilityEnabled: Boolean? = null,
-    val agentVersion: String = "unknown",
-    val buildId: String? = null,
 )
 
 @Serializable
@@ -142,7 +126,7 @@ data class RunningAppInfo(
     val windowIndex: Int? = null,
     val axWindowIndex: Int? = null,
     val windowNumber: Int? = null,
-    /** Stable macOS Quartz window ID; unlike windowIndex, this does not shift when sibling windows change. */
+    /** Stable window ID from the operating system; unlike windowIndex, this does not shift when sibling windows change. */
     val stableWindowId: String? = null,
     val windowCount: Int? = null,
     val iconBase64: String? = null,

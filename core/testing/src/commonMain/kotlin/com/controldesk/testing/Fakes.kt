@@ -6,9 +6,11 @@ import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.model.RunningApp
 import com.controldesk.domain.model.PinnedAppShortcut
 import com.controldesk.domain.model.MacFileListing
+import com.controldesk.domain.model.OsType
 import com.controldesk.domain.repository.AgentGateway
 import com.controldesk.domain.repository.HostPreferences
 import com.controldesk.domain.repository.PairHostRemote
+import com.controldesk.domain.repository.PairingResult
 import com.controldesk.domain.repository.RunningAppIconCache
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,11 +119,12 @@ class FakeAgentGateway(
 
 class FakePairHostRemote(
     var token: String = "token-1",
+    var osType: OsType? = null,
     var failWith: Throwable? = null,
 ) : PairHostRemote {
-    override suspend fun pair(host: String, port: Int, pin: String): String {
+    override suspend fun pair(host: String, port: Int, pin: String): PairingResult {
         failWith?.let { throw it }
-        return token
+        return PairingResult(token, osType)
     }
 }
 

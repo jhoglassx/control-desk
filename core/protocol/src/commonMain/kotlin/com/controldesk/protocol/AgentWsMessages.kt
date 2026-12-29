@@ -11,9 +11,6 @@ data class WsClientMessage(
     val tab: BrowserTabSwitchRequest? = null,
     val volume: VolumeRequest? = null,
     val mic: MicRequest? = null,
-    val browser: BrowserOpenRequest? = null,
-    val browserClose: BrowserCloseRequest? = null,
-    val requestIcons: Boolean = false,
 )
 
 @Serializable
@@ -28,16 +25,11 @@ data class WsServerMessage(
 )
 
 object WsMessageType {
-    const val PING = "ping"
-    const val PONG = "pong"
     const val LAUNCH = "launch"
     const val CLOSE = "close"
     const val SWITCH_TAB = "switch_tab"
     const val VOLUME = "volume"
     const val MIC = "mic"
-    const val BROWSER_OPEN = "browser_open"
-    const val BROWSER_CLOSE = "browser_close"
-    const val REQUEST_APPS = "request_apps"
     const val APPS = "apps"
     const val AUDIO = "audio"
     const val ACK = "ack"

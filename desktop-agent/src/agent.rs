@@ -341,8 +341,15 @@ impl Agent {
     }
 
     fn browser_windows(&self, browser: Option<&str>) -> Result<Vec<App>> {
-        let id = Self::browser_id(browser)?.unwrap_or("chrome");
-        Ok(self.windows()?.into_iter().filter(|a| a.app_name.to_lowercase().contains(id)).collect())
+        let names: &[&str] = match Self::browser_id(browser)?.unwrap_or("chrome") {
+            "chrome" => &["chrome", "chromium"],
+            "edge" => &["microsoft edge"],
+            "firefox" => &["firefox"],
+            _ => &["safari"],
+        };
+        let mut windows = self.windows()?;
+        windows.retain(|a| names.iter().any(|n| a.app_name.to_lowercase().contains(n)));
+        Ok(windows)
     }
 
     pub fn open_url(&self, request: &BrowserOpenRequest) -> Result<()> {
@@ -484,10 +491,10 @@ impl Agent {
     }
 
     fn device(&self, id: &str) -> Result<Device> {
-        self.devices()
-            .devices
-            .into_iter()
-            .find(|d| d.id == id)
+        // Listing cameras is slow on some systems, so an audio device does not wait for them.
+        let find = |list: Result<Vec<Device>>| list.ok()?.into_iter().find(|d| d.id == id);
+        find(self.platform.audio_devices())
+            .or_else(|| find(self.platform.cameras()))
             .ok_or("Dispositivo indisponível; nenhum outro foi selecionado.".into())
     }
 

@@ -9,17 +9,18 @@ use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
-use objc2::rc::autoreleasepool;
-use objc2::runtime::AnyObject;
-use objc2::{msg_send, AnyThread};
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext,
-    NSRunningApplication, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBitmapImageFileType, NSBitmapImageRep,
+    NSDeviceRGBColorSpace, NSEventMask, NSGraphicsContext, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 type AXUIElementRef = *const c_void;
@@ -52,18 +53,63 @@ extern "C" {
     fn CGEventPost(tap: u32, event: CGEventRef);
 }
 
-#[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
-    fn CFRunLoopRunInMode(mode: CFStringRef, seconds: f64, once: u8) -> i32;
-    static kCFRunLoopDefaultMode: CFStringRef;
+static OPEN: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct AppDelegate;
+
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        /// The user clicked the app again while it was already running.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
+            if let Some(open) = OPEN.get() {
+                open();
+            }
+            false
+        }
+    }
+);
+
+/// Runs the main thread's event loop until `finished`.
+pub fn run_app(open: impl Fn() + Send + Sync + 'static, finished: impl Fn() -> bool) {
+    let Some(main) = MainThreadMarker::new() else { return };
+    let _ = OPEN.set(Box::new(open));
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let delegate: Retained<AppDelegate> = unsafe { msg_send![AppDelegate::alloc(main), init] };
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    unsafe { app.finishLaunching() };
+    while !finished() {
+        autoreleasepool(|_| unsafe {
+            let until = NSDate::dateWithTimeIntervalSinceNow(0.5);
+            let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&until),
+                NSDefaultRunLoopMode,
+                true,
+            );
+            if let Some(event) = event {
+                app.sendEvent(&event);
+            }
+        });
+    }
 }
 
-/// Keeps NSWorkspace notifications flowing on the main thread.
-pub fn run_loop(seconds: f64) {
-    let finished = unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) } == 1;
-    if finished {
-        std::thread::sleep(Duration::from_secs_f64(seconds));
+/// Opened from the disk image or the Downloads folder: explains the missing step and stops.
+pub fn opened_outside_applications() -> bool {
+    let bundle = std::env::current_exe().ok().and_then(|e| crate::update::bundle(&e));
+    let outside = |app: &Path| app.starts_with("/Volumes") || app.to_string_lossy().contains("/AppTranslocation/");
+    if !bundle.is_some_and(|app| outside(&app)) {
+        return false;
     }
+    let text = "display dialog \"Arraste o Control Desk para a pasta Aplicativos e abra por lá.\" \
+        with title \"Falta um passo\" buttons {\"Entendi\"} default button 1";
+    let _ = process::run("/usr/bin/osascript", &["-e", text], Duration::from_secs(300));
+    true
 }
 
 pub struct Mac;
@@ -198,13 +244,16 @@ impl Platform for Mac {
         Some(Self::trusted(false))
     }
 
+    /// The first request shows the system's own dialog, which also adds the app to the list.
+    /// After that the dialog may not come back, so later requests open the right page directly.
     fn request_window_access(&self) -> Result<String> {
-        if Self::trusted(true) {
-            return Ok("O controle de janelas já está permitido.".into());
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        let first = !ASKED.swap(true, Ordering::Relaxed);
+        if !Self::trusted(first) && !first {
+            let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+            process::run("/usr/bin/open", &[pane], Duration::from_secs(3))?;
         }
-        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-        let _ = process::run("/usr/bin/open", &[pane], Duration::from_secs(3));
-        Ok("Ative o Control Desk Agent em Ajustes → Privacidade e Segurança → Acessibilidade.".into())
+        Ok(String::new())
     }
 
     fn windows(&self) -> Result<Vec<App>> {
@@ -335,7 +384,13 @@ impl Platform for Mac {
         }
         let mut args = vec!["-a", target];
         args.extend(project);
-        process::run("/usr/bin/open", &args, Duration::from_secs(8)).map(|_| ())
+        process::run("/usr/bin/open", &args, Duration::from_secs(8)).map(|_| ()).map_err(|e| {
+            if e.contains("Unable to find application") {
+                "Aplicativo não encontrado. Atualize o atalho.".into()
+            } else {
+                e
+            }
+        })
     }
 
     fn quit_app(&self, app: &App) -> Result<()> {
@@ -360,7 +415,13 @@ impl Platform for Mac {
             args.extend(["-a", app]);
         }
         args.push(url);
-        process::run("/usr/bin/open", &args, Duration::from_secs(8)).map(|_| ())
+        process::run("/usr/bin/open", &args, Duration::from_secs(8)).map(|_| ()).map_err(|e| {
+            if e.contains("Unable to find application") {
+                "Este navegador não está instalado".into()
+            } else {
+                e
+            }
+        })
     }
 
     fn send_keys(&self, combo: &Combo) -> Result<()> {
@@ -379,6 +440,13 @@ impl Platform for Mac {
                     Modifier::Meta => 0x10_0000,
                 }
         });
+        // Real keyboards mark these keys; without the marks macOS ignores Control+arrow and similar.
+        let flags = flags
+            | match combo.key {
+                Key::Left | Key::Right | Key::Up | Key::Down => 0xA0_0000,
+                Key::Function(_) | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Delete => 0x80_0000,
+                _ => 0,
+            };
         let code = key_code(combo.key).ok_or("Tecla não disponível no Mac")?;
         for down in [true, false] {
             unsafe {

@@ -6,15 +6,13 @@ plugins {
 }
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(21)
     androidTarget {
         compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+            jvmTarget.set(JvmTarget.JVM_21)
         }
     }
-    jvm {
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
-    }
+    jvm()
     iosX64()
     iosArm64()
     iosSimulatorArm64()
@@ -22,7 +20,6 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api(libs.kermit)
-            implementation(libs.kotlinx.serialization.json)
         }
         androidMain.dependencies {
             implementation(libs.gitlive.firebase.app)

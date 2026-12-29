@@ -2,7 +2,7 @@ use crate::agent::Agent;
 use crate::auth::{Auth, PairError};
 use crate::logging::log;
 use crate::model::*;
-use crate::{files, Result, VERSION};
+use crate::{files, update, Result, VERSION};
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, Request, State};
@@ -81,6 +81,9 @@ pub fn router(context: Context) -> Router {
         .route("/setup/window-access", post(window_access))
         .route("/setup/camera-access", post(camera_access))
         .route("/setup/autostart", post(autostart))
+        .route("/setup/update", post(install_update))
+        .route("/setup/update/check", post(check_update))
+        .route("/setup/quit", post(quit))
         .layer(from_fn(local_only));
     let phone = Router::new()
         .route("/devices", get(devices))
@@ -189,7 +192,7 @@ async fn setup_info(State(c): State<Context>) -> Reply {
     let mut value = json!({
         "ok": true, "port": c.port, "backgroundService": true, "agentVersion": VERSION,
         "os": c.agent.platform().os_name(), "addresses": lan_addresses(),
-        "autostart": crate::autostart::enabled(),
+        "autostart": crate::autostart::enabled(), "update": update::view(),
     });
     if let Some(pin) = c.auth.pin() {
         value["pin"] = pin.into();
@@ -245,6 +248,26 @@ struct AutostartRequest {
 async fn autostart(raw: Bytes) -> Reply {
     let request: AutostartRequest = body(&raw)?;
     blocking(move || crate::autostart::set(request.enabled)).await?;
+    ok(json!({ "ok": true }))
+}
+
+async fn check_update() -> Reply {
+    blocking(update::check).await?;
+    ok(json!({ "ok": true }))
+}
+
+async fn install_update() -> Reply {
+    update::start()?;
+    ok(json!({ "ok": true }))
+}
+
+/// Used by the settings page and by a newer version taking this one's place.
+async fn quit() -> Reply {
+    log("[agent] encerrado a pedido");
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        std::process::exit(0);
+    });
     ok(json!({ "ok": true }))
 }
 

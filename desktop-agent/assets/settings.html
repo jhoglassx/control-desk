@@ -12,17 +12,19 @@ section{border-top:1px solid var(--line);padding:1.25rem 0;margin-top:1.25rem}
 .pin{font-size:3rem;font-weight:600;letter-spacing:.12em;font-variant-numeric:tabular-nums;line-height:1.2}
 .row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.4rem 0}
 button{font:inherit;padding:.45rem .9rem;border-radius:.5rem;border:1px solid var(--line);background:transparent;cursor:pointer}
+.main{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}ol{padding-left:1.4rem;margin:.5rem 0 1rem}
 p{margin:.25rem 0}.muted{opacity:.7}
 </style>
 </head>
 <body>
 <h1>Control Desk</h1>
 <p class="muted" id="about">Carregando…</p>
+<section id="updateBox" hidden><h2 id="updateTitle">Atualização</h2><p id="updateText"></p><button id="updateButton"></button></section>
+<section id="accessBox" hidden><h2>Falta uma permissão</h2><p>Ela deixa o celular ver e trocar as janelas abertas.</p><ol id="steps"></ol><button id="allow" class="main"></button></section>
 <section><h2>Conectar um celular</h2><div class="pin" id="pin">······</div>
 <p id="pinHelp"></p><p id="address"></p><button id="newPin">Gerar novo PIN</button></section>
-<section id="accessBox"><h2>Controle de janelas</h2><p id="access"></p><button id="allow">Permitir</button><p id="allowHelp"></p></section>
 <section><h2>Aparelhos conectados</h2><div id="paired"></div></section>
-<section><label class="row"><span>Iniciar junto com o computador</span><input type="checkbox" id="auto"></label></section>
+<section><label class="row"><span>Iniciar junto com o computador</span><input type="checkbox" id="auto"></label><button id="quit">Encerrar o Control Desk</button></section>
 <p role="status" id="status"></p>
 <script>
 const $=id=>document.getElementById(id);
@@ -30,24 +32,47 @@ async function call(path,data){
   const r=await fetch(path,data===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
   const j=await r.json();if(!r.ok)throw new Error(j.message||'Falha');return j}
 const act=f=>async()=>{try{$('status').textContent='';await f();await load()}catch(e){$('status').textContent=e.message}};
+let version;
+const updates={
+  idle:()=>['Atualização','','Procurar atualização','/setup/update/check'],
+  current:()=>['Atualização','Você já tem a versão mais recente.','Procurar de novo','/setup/update/check'],
+  available:u=>['Nova versão disponível',`A versão ${u.version} está pronta. Seus celulares continuam conectados.`,'Atualizar agora','/setup/update'],
+  downloading:()=>['Atualizando…','Baixando a nova versão. Pode deixar esta página aberta.'],
+  installing:()=>['Atualizando…','Instalando. Se o computador pedir confirmação ou senha, aceite.'],
+  failed:u=>['A atualização não foi concluída',u.message,'Tentar de novo','/setup/update']};
+function showUpdate(u){
+  $('updateBox').hidden=!u.supported;const [title,text,label,path]=updates[u.step](u);
+  $('updateTitle').textContent=title;$('updateText').textContent=text;$('updateButton').hidden=!label;$('updateButton').className=u.step==='available'?'main':'';
+  if(label){$('updateButton').textContent=label;$('updateButton').onclick=act(()=>call(path,{}))}}
+const permission={
+  macos:['Permitir',['Clique em Permitir.','Na janela do Mac, clique em Abrir Ajustes do Sistema.','Ligue a chave ao lado de Control Desk. Esta página avisa quando der certo.']],
+  linux:['Permitir e sair da sessão',['Salve o que estiver fazendo.','Clique no botão e confirme a saída.','Entre de novo com seu usuário. O Control Desk volta sozinho.']]};
+let access;
+function showAccess(s){
+  const p=permission[s.os],missing=s.accessibilityEnabled===false&&!!p;$('accessBox').hidden=!missing;
+  if(missing&&!$('steps').children.length){$('allow').textContent=p[0];
+    $('steps').replaceChildren(...p[1].map(t=>Object.assign(document.createElement('li'),{textContent:t})))}
+  if(access===false&&s.accessibilityEnabled)$('status').textContent='Permissão concedida. Está tudo pronto.';
+  access=s.accessibilityEnabled}
 async function load(){
   const s=await call('/setup'),paired=await call('/setup/paired');
+  if(version&&version!==s.agentVersion){location.reload();return}version=s.agentVersion;showUpdate(s.update);
   $('about').textContent=`Versão ${s.agentVersion} · ${s.os}`;
   $('pin').textContent=s.pin||'––––––';
   $('pinHelp').textContent=s.pin?'Digite este PIN no celular. Ele vale por 10 minutos e para um aparelho.':'O PIN foi usado ou expirou.';
   $('address').textContent=s.addresses.length?`Endereço: ${s.addresses[0]} · porta ${s.port}`:'Este computador não está em uma rede.';
-  $('accessBox').hidden=s.accessibilityEnabled===undefined;
-  $('access').textContent=s.accessibilityEnabled?'Permitido.':'O sistema ainda não permite listar e controlar janelas.';
-  $('allow').hidden=!!s.accessibilityEnabled;$('auto').checked=s.autostart;
+  showAccess(s);$('auto').checked=s.autostart;
   $('paired').replaceChildren(...(paired.length?paired.map(p=>{
     const row=document.createElement('div'),name=document.createElement('span'),b=document.createElement('button');
     row.className='row';name.textContent=p.name;b.textContent='Remover';b.onclick=act(()=>call('/setup/revoke',{id:p.id}));
     row.append(name,b);return row}):[Object.assign(document.createElement('p'),{className:'muted',textContent:'Nenhum aparelho.'})]));
 }
 $('newPin').onclick=act(()=>call('/setup/new-pin',{}));
-$('allow').onclick=act(async()=>{$('allowHelp').textContent=(await call('/setup/window-access',{})).message});
+$('allow').onclick=act(async()=>{$('status').textContent=(await call('/setup/window-access',{})).message});
 $('auto').onchange=act(()=>call('/setup/autostart',{enabled:$('auto').checked}));
-const tick=()=>load().catch(()=>{$('status').textContent='O agente não está respondendo.'});tick();setInterval(tick,3000);
+$('quit').onclick=async()=>{if(!confirm('O celular deixará de controlar este computador até você abrir o Control Desk de novo.'))return;
+  clearInterval(timer);try{await call('/setup/quit',{})}catch{}document.body.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Control Desk encerrado. Para voltar, abra o aplicativo.'}))};
+const tick=()=>load().catch(()=>{$('status').textContent='Aguardando o Control Desk. Se demorar, abra o aplicativo de novo.'});tick();const timer=setInterval(tick,3000);
 </script>
 </body>
 </html>

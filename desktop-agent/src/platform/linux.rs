@@ -223,7 +223,8 @@ impl Platform for Linux {
         }
         if !env("XDG_CURRENT_DESKTOP").to_lowercase().contains("gnome") {
             return Err(
-                "No Wayland, o controle de janelas funciona no GNOME. Neste ambiente, use uma sessão X11.".into()
+                "Este ambiente não permite controlar janelas. Na tela de login, escolha a opção com Xorg ou X11."
+                    .into(),
             );
         }
         let version = gnome_version().ok_or("Não foi possível identificar a versão do GNOME")?;
@@ -245,7 +246,11 @@ impl Platform for Linux {
                 process::run("gsettings", &["set", "org.gnome.shell", "enabled-extensions", &value], SHORT)?;
             }
         }
-        Ok("Extensão instalada. Saia da sessão e entre novamente para ativá-la.".into())
+        if self.window_access() != Some(true) {
+            // GNOME loads extensions at login. It asks the user before closing the session.
+            let _ = process::spawn_detached(Command::new("gnome-session-quit").arg("--logout"));
+        }
+        Ok(String::new())
     }
 
     fn windows(&self) -> Result<Vec<App>> {
@@ -383,7 +388,14 @@ impl Platform for Linux {
     fn quit_app(&self, app: &App) -> Result<()> {
         // Closing the window lets the application ask about unsaved work.
         if app.stable_window_id.is_some() {
-            return self.close_window(app);
+            if app.pid.is_none() {
+                return self.close_window(app);
+            }
+            let mut outcome = Ok(());
+            for window in self.windows()?.iter().filter(|w| w.pid == app.pid) {
+                outcome = outcome.and(self.close_window(window));
+            }
+            return outcome;
         }
         let pid = app.pid.filter(|p| *p > 1).ok_or("Aplicativo sem processo")?;
         process::run("kill", &["-TERM", &pid.to_string()], SHORT).map(|_| ())

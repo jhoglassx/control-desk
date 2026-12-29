@@ -2,9 +2,9 @@
 
 **Ponto único de documentação do projeto.** Tudo que é spec, guia ou backlog está nesta pasta `docs/`.
 
-**Estado verificado:** controle nativo macOS; apps Windows/Linux simulados, com suporte nativo parcial a dispositivos. iOS requer projeto Xcode externo. Veja [architecture.md](architecture.md).
+**Estado:** agente nativo em alfa para macOS, Windows e Linux/Ubuntu. iOS requer projeto Xcode externo. Veja [architecture.md](architecture.md).
 
-Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + **agente desktop** (JVM). O celular controla o computador na LAN: apps, abas Chrome, volume e microfone.
+Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + **agente desktop** (Rust). O celular controla o computador na LAN: apps, janelas, abas, volume, microfone e câmeras.
 
 ---
 
@@ -12,17 +12,17 @@ Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + 
 
 | Documento | Conteúdo |
 |-----------|----------|
+| **[instalar.md](instalar.md)** | Instalar, permitir, atualizar e remover, passo a passo |
+| **[revisao-1.0.md](revisao-1.0.md)** | Comparação com o Stream Deck, defeitos e plano da 1.0 |
 | **[architecture.md](architecture.md)** | Arquitetura e comportamento implementado |
-| **[review.md](review.md)** | Revisão geral, riscos e próximas etapas |
 | **[feature-status.md](feature-status.md)** | Catálogo de features implementadas, parciais e futuras |
 | **[shortcut-identity-review.md](shortcut-identity-review.md)** | Identidade dos launchers, migração, associação exclusiva de janelas e evidências de testes |
-| **[device-shortcuts.md](device-shortcuts.md)** | Áudio na grade, cadastro de câmera/dispositivo e contrato futuro de controle via agente |
+| **[device-shortcuts.md](device-shortcuts.md)** | Áudio na grade, cadastro de câmera/dispositivo e contrato de controle pelo agente |
 | **[pinned-apps.md](pinned-apps.md)** | Apps fixos, reordenação e projetos/pastas associados |
 | **[spec.md](spec.md)** | Especificação geral — agente, API, arquitetura, regras de negócio |
 | **[mobile-app.md](mobile-app.md)** | App mobile — telas, ViewModels, pareamento, UX |
 | **[interaction-rules.md](interaction-rules.md)** | Interação instantânea — otimista, latência, poll vs toque |
-| **[agent-install.md](agent-install.md)** | Instalar, atualizar e remover agente macOS |
-| **[dmg-quick-start.md](dmg-quick-start.md)** | Início rápido no DMG (usuário final) |
+| **[Agente](../desktop-agent/README.md)** | Funções por sistema, permissões, uso, pacotes e segurança |
 | **[ios-setup.md](ios-setup.md)** | Build e setup iOS |
 | **[roadmap.md](roadmap.md)** | Fases de implementação e backlog |
 
@@ -34,45 +34,35 @@ Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + 
 
 - JDK 21
 - Android SDK 35 (build Android)
-- Xcode (build iOS)
+- Rust estável (agente)
+- Xcode (build iOS e pacote macOS do agente)
 
 ### Comandos
 
 ```bash
 # Testes unitários
-./gradlew :core:domain:jvmTest :core:protocol:jvmTest :core:data:jvmTest :agent:test
+./gradlew :core:domain:jvmTest :core:protocol:jvmTest :core:data:jvmTest :composeApp:testDebugUnitTest
 
 # APK debug
 ./gradlew :composeApp:assembleDebug
 
-# Agente (dev — sobe o servidor e abre a janela PIN/IP)
-./gradlew :agent:run
-
-# Sem janela (só terminal)
-./gradlew :agent:run --args="--headless"
-
-# Instalar neste Mac (LaunchAgent — sobrevive a Cmd+Q / reboot)
-./gradlew :agent:installMacos
-
-# .app local, sem alterar LaunchAgent
-CONTROL_DESK_SKIP_INSTALL=1 ./gradlew :agent:runDistributable
-
-# Instalador macOS (.dmg) — copie para outros Macs
-./gradlew :agent:packageDmg
+# Agente: testes, execução e pacote macOS
+cd desktop-agent
+cargo test
+cargo run
+packaging/macos/build-dmg.sh
 ```
 
 ### Fluxo do produto
 
-1. **Mac:** instalar agente (DMG) → serviço em background na porta **8741**
-2. **Mac:** autorizar ControlDeskAgent em Acessibilidade (a tela abre automaticamente na instalação; a chave requer confirmação manual)
-3. **Celular:** buscar Macs na rede ou informar IP, depois inserir PIN de 6 dígitos
-4. **Celular:** grade de apps + mixer
+1. **Computador:** abrir o agente; ele atende na porta **8741** e mostra o PIN na página local.
+2. **Computador:** permitir o controle de janelas, quando o sistema exigir.
+3. **Celular:** buscar o computador na rede ou informar o IP, depois inserir o PIN de 6 dígitos.
+4. **Celular:** grade de apps e áudio.
 
-Detalhes: [agent-install.md](agent-install.md), [mobile-app.md](mobile-app.md).
+Detalhes: [agente](../desktop-agent/README.md), [mobile-app.md](mobile-app.md).
 
-Se os ícones da grade ficarem vazios, atualize agente e app mobile para descartar os caches anteriores. O agente extrai o ícone `.icns` real do bundle macOS; o mobile substitui imagens em cache. A grade distribui células igualmente pela largura útil, mantém launchers persistentes com títulos em até duas linhas. Janelas do mesmo aplicativo são selecionadas por título e monitor; favoritos preservam o destino configurado.
-
-Na tela de pareamento, **Buscar Macs na rede** usa mDNS/Bonjour para preencher nome, host e porta; o usuário ainda informa o PIN exibido no agente. O PIN expira após 10 minutos e o servidor bloqueia novas tentativas por cinco minutos depois de cinco PINs inválidos do mesmo endereço. Em Configurações do agente, “Desconectar todos os dispositivos pareados” revoga os tokens globalmente.
+A busca usa mDNS/Bonjour para preencher nome, host e porta. O PIN expira em 10 minutos e vale para um aparelho; o servidor limita tentativas inválidas.
 
 ---
 
@@ -80,40 +70,19 @@ Na tela de pareamento, **Buscar Macs na rede** usa mDNS/Bonjour para preencher n
 
 ```
 core/domain      Use cases, entities, interfaces (Clean Architecture)
-core/protocol    DTOs + AgentApiClient (compartilhado mobile ↔ agent)
+core/protocol    DTOs + AgentApiClient
 core/data        AgentGatewayImpl (Ktor client), JSON persistence
 core/testing     Fakes para testes
-core/logging     Kermit, Crashlytics Android e logs Firestore JVM
+core/logging     Kermit e Crashlytics Android
 composeApp       UI Compose + ViewModels MVI
-agent            Servidor Ktor + PlatformExecutor
+desktop-agent    Agente nativo em Rust
 ```
 
 ---
 
 ## API do agente (v1)
 
-| Rota | Descrição |
-|------|-----------|
-| `GET /health` | Status |
-| `GET /setup` | PIN e porta (localhost only) |
-| `GET /setup/health` | Estado local do serviço, PIN e Acessibilidade (localhost only) |
-| `POST /setup/new-pin` | Gerar PIN (somente localhost) |
-| `POST /setup/revoke-tokens` | Revogar todos os tokens e sessões WebSocket (somente localhost) |
-| `WS /ws?token=…` | Snapshots, eventos e comandos em tempo real |
-| `POST /pair` | Pareamento PIN → token |
-| `GET /apps/running` | Janelas + apps fixados na Dock |
-| `GET /apps/installed` | Catálogo autenticado de apps instalados (macOS) |
-| `POST /files/browse` | Navegar por pastas do usuário no Mac para configurar atalhos |
-| `POST /apps/launch` | Abrir/focar app |
-| `POST /apps/close` | Encerrar app |
-| `POST /browser/open` | Abrir URL |
-| `POST /browser/close` | Fechar navegador |
-| `POST /browser/tabs/switch` | Próxima/anterior aba |
-| `GET /system/audio` | Volume + mic |
-| `POST /system/volume` | Ajustar volume |
-| `POST /system/mic` | Mute microfone |
-
-Detalhes e DTOs: [spec.md](spec.md#5-protocol--api).
+A lista completa está em [spec.md](spec.md#5-api-do-agente-protocolo-v1).
 
 ---
 
@@ -123,19 +92,13 @@ Detalhes e DTOs: [spec.md](spec.md#5-protocol--api).
 |------|---------|
 | Android | `{filesDir}/control_desk_hosts.json` (substituição atômica + recuperação `.bak`; desinstalar apaga o sandbox) |
 | iOS | Documents/`control_desk_hosts.json` |
-| Agente (tokens) | `~/.control-desk/agent_tokens.txt` |
+| Agente | `~/.control-desk/paired.json` (tokens como hash) |
 
 ---
 
 ## Testes
 
-- **Unitários:** domain, protocol, agent (`commonTest` / JVM)
-- **UI Android:** `composeApp/src/androidInstrumentedTest`
-- **CI/E2E:** não há workflows nem diretório Maestro no checkout revisado.
-- **Resultado da revisão:** veja [review.md](review.md) para os comandos verificados e limites conhecidos da suíte Android.
-
----
-
-## DMG (macOS)
-
-O script de empacotamento inclui **ControlDeskAgent.app**, o atalho **Applications** e **LEIA-ME.txt**. A pasta `docs/` não é copiada para o DMG atualmente.
+- **App:** `commonTest` em `core/*` e `composeApp`.
+- **UI Android:** `composeApp/src/androidInstrumentedTest`.
+- **Agente:** `desktop-agent/tests/server.rs` cobre o protocolo; `tests/live.rs` controla janelas reais.
+- **CI:** o workflow `desktop-agent` testa macOS, Windows e Ubuntu. O app ainda não tem CI.

@@ -78,7 +78,7 @@ internal fun ControlShortcutEditor(state: PinnedAppsUiState, onIntent: (PinnedAp
             if (audio) {
                 FilterChip(selected = !native, enabled = !saving,
                     onClick = { onIntent(PinnedAppsIntent.UpdateControl(draft.copy(destination = ShortcutDestination.APPLICATION))) },
-                    label = { Text("Controle do áudio padrão (Mac)") })
+                    label = { Text("Controle do áudio padrão") })
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = draft.destination == ShortcutDestination.APPLICATION, enabled = !saving,
@@ -144,7 +144,7 @@ internal fun ControlShortcutEditor(state: PinnedAppsUiState, onIntent: (PinnedAp
                 }
             }
         } else if (audio) {
-            item { Text("Toque para mutar e arraste o knob para ajustar o áudio padrão do Mac. Para um dispositivo físico específico, escolha o controle pelo agente.", color = DeskColors.TextMuted) }
+            item { Text("Toque para mutar e arraste o knob para ajustar o áudio padrão do computador. Para um dispositivo físico específico, escolha o controle pelo agente.", color = DeskColors.TextMuted) }
         } else {
             item {
                 if (draft.destination == ShortcutDestination.URL) {
