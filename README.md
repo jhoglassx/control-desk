@@ -16,6 +16,8 @@ Painel remoto para controlar um Mac pela rede local, com apps Android/iOS em Kot
 
 O controle nativo de apps está implementado para **macOS**. Apps e áudio legado Windows/Linux usam um executor simulado; os adaptadores de dispositivos têm suporte nativo parcial conforme a plataforma. O iOS tem framework e fontes Swift, mas ainda exige criar o projeto Xcode.
 
+Um novo agente nativo em Rust, com as mesmas funções no macOS, Windows e Linux/Ubuntu, está em desenvolvimento (alfa) em [desktop-agent](desktop-agent/README.md).
+
 ## Desenvolvimento
 
 Requisitos: **JDK 21**, Android SDK 35 para Android e Xcode para iOS. Use o Gradle Wrapper do repositório.

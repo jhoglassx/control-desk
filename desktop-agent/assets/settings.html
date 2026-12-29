@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control Desk</title>
+<style>
+:root{color-scheme:light dark;--line:color-mix(in srgb,CanvasText 18%,transparent)}
+body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:0 auto;padding:2.5rem 1.25rem}
+h1{font-size:1.4rem;margin:0}h2{font-size:1rem;margin:0 0 .5rem}
+section{border-top:1px solid var(--line);padding:1.25rem 0;margin-top:1.25rem}
+.pin{font-size:3rem;font-weight:600;letter-spacing:.12em;font-variant-numeric:tabular-nums;line-height:1.2}
+.row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.4rem 0}
+button{font:inherit;padding:.45rem .9rem;border-radius:.5rem;border:1px solid var(--line);background:transparent;cursor:pointer}
+p{margin:.25rem 0}.muted{opacity:.7}
+</style>
+</head>
+<body>
+<h1>Control Desk</h1>
+<p class="muted" id="about">Carregando…</p>
+<section><h2>Conectar um celular</h2><div class="pin" id="pin">······</div>
+<p id="pinHelp"></p><p id="address"></p><button id="newPin">Gerar novo PIN</button></section>
+<section id="accessBox"><h2>Controle de janelas</h2><p id="access"></p><button id="allow">Permitir</button><p id="allowHelp"></p></section>
+<section><h2>Aparelhos conectados</h2><div id="paired"></div></section>
+<section><label class="row"><span>Iniciar junto com o computador</span><input type="checkbox" id="auto"></label></section>
+<p role="status" id="status"></p>
+<script>
+const $=id=>document.getElementById(id);
+async function call(path,data){
+  const r=await fetch(path,data===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+  const j=await r.json();if(!r.ok)throw new Error(j.message||'Falha');return j}
+const act=f=>async()=>{try{$('status').textContent='';await f();await load()}catch(e){$('status').textContent=e.message}};
+async function load(){
+  const s=await call('/setup'),paired=await call('/setup/paired');
+  $('about').textContent=`Versão ${s.agentVersion} · ${s.os}`;
+  $('pin').textContent=s.pin||'––––––';
+  $('pinHelp').textContent=s.pin?'Digite este PIN no celular. Ele vale por 10 minutos e para um aparelho.':'O PIN foi usado ou expirou.';
+  $('address').textContent=s.addresses.length?`Endereço: ${s.addresses[0]} · porta ${s.port}`:'Este computador não está em uma rede.';
+  $('accessBox').hidden=s.accessibilityEnabled===undefined;
+  $('access').textContent=s.accessibilityEnabled?'Permitido.':'O sistema ainda não permite listar e controlar janelas.';
+  $('allow').hidden=!!s.accessibilityEnabled;$('auto').checked=s.autostart;
+  $('paired').replaceChildren(...(paired.length?paired.map(p=>{
+    const row=document.createElement('div'),name=document.createElement('span'),b=document.createElement('button');
+    row.className='row';name.textContent=p.name;b.textContent='Remover';b.onclick=act(()=>call('/setup/revoke',{id:p.id}));
+    row.append(name,b);return row}):[Object.assign(document.createElement('p'),{className:'muted',textContent:'Nenhum aparelho.'})]));
+}
+$('newPin').onclick=act(()=>call('/setup/new-pin',{}));
+$('allow').onclick=act(async()=>{$('allowHelp').textContent=(await call('/setup/window-access',{})).message});
+$('auto').onchange=act(()=>call('/setup/autostart',{enabled:$('auto').checked}));
+const tick=()=>load().catch(()=>{$('status').textContent='O agente não está respondendo.'});tick();setInterval(tick,3000);
+</script>
+</body>
+</html>
