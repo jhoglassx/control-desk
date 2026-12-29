@@ -123,11 +123,14 @@ jobs:
 
       - name: Install, open and update like a user (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $exe = "$env:ProgramFiles\Control Desk\control-desk-agent.exe"
           foreach ($round in 1, 2) { # the second round installs over the running agent
-            Start-Process target\ControlDesk-Windows.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+            # -Wait would also wait for the agent that the installer opens.
+            $setup = Start-Process target\ControlDesk-Windows.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+            if (-not $setup.WaitForExit(120000)) { throw 'installer did not finish' }
             if (-not (Test-Path $exe)) { throw 'not installed' }
             if (-not (Get-Process control-desk-agent -ErrorAction SilentlyContinue)) { Start-Process $exe -ArgumentList run }
             Invoke-RestMethod http://127.0.0.1:18755/health -MaximumRetryCount 20 -RetryIntervalSec 1
