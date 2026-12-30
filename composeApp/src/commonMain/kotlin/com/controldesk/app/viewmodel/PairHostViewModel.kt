@@ -8,6 +8,7 @@ import com.controldesk.domain.repository.AgentDiscovery
 import com.controldesk.domain.repository.DiscoveredAgent
 import com.controldesk.domain.repository.HostPreferences
 import com.controldesk.domain.usecase.PairHostUseCase
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +39,7 @@ class PairHostViewModel(
     private val _uiState = MutableStateFlow(PairHostUiState())
     val uiState: StateFlow<PairHostUiState> = _uiState.asStateFlow()
     private var discovery: AutoCloseable? = null
+    private var discoveryEnd: Job? = null
 
     init {
         viewModelScope.launch {
@@ -54,14 +56,14 @@ class PairHostViewModel(
     fun onOsTypeChange(value: OsType) = _uiState.update { it.copy(osType = value) }
 
     fun discoverAgents() {
-        discovery?.close()
+        stopDiscovery()
         _uiState.update { it.copy(isDiscovering = true, discoveredAgents = emptyList(), errorMessage = null) }
         discovery = runCatching {
             agentDiscovery.start { agents -> _uiState.update { it.copy(discoveredAgents = agents) } }
         }.onFailure { error ->
             _uiState.update { it.copy(isDiscovering = false, errorMessage = error.message ?: "Falha ao buscar computadores na rede") }
         }.getOrNull()
-        viewModelScope.launch {
+        discoveryEnd = viewModelScope.launch {
             delay(DISCOVERY_WINDOW_MS)
             discovery?.close()
             discovery = null
@@ -70,8 +72,7 @@ class PairHostViewModel(
     }
 
     fun selectDiscoveredAgent(agent: DiscoveredAgent) {
-        discovery?.close()
-        discovery = null
+        stopDiscovery()
         _uiState.update {
             it.copy(
                 name = agent.name,
@@ -82,6 +83,14 @@ class PairHostViewModel(
             )
         }
     }
+
+    private fun stopDiscovery() {
+        discoveryEnd?.cancel()
+        discovery?.close()
+        discovery = null
+    }
+
+    override fun onCleared() = stopDiscovery()
 
     fun pair(onPaired: (PairedHost) -> Unit) {
         val state = _uiState.value

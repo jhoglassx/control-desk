@@ -5,7 +5,9 @@ import com.controldesk.domain.model.MacFileListing
 import com.controldesk.domain.model.OsType
 import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.model.PinnedAppShortcut
+import com.controldesk.domain.repository.AgentDiscovery
 import com.controldesk.domain.repository.AgentGateway
+import com.controldesk.domain.repository.DiscoveredAgent
 import com.controldesk.domain.repository.HostPreferences
 import com.controldesk.domain.repository.PairHostRemote
 import com.controldesk.domain.repository.PairingResult
@@ -39,8 +41,30 @@ class FakePairHostRemote(
     var osType: OsType? = null,
     var failWith: Throwable? = null,
 ) : PairHostRemote {
+    /** Tokens accepted at each address. */
+    val computers = mutableMapOf<String, Set<String>>()
+    val asked = mutableListOf<String>()
+
     override suspend fun pair(host: String, port: Int, pin: String): PairingResult {
         failWith?.let { throw it }
         return PairingResult(token, osType)
+    }
+
+    override suspend fun recognize(hosts: List<PairedHost>, host: String, port: Int): PairedHost? {
+        asked += host
+        return hosts.find { it.token in computers[host].orEmpty() }
+    }
+}
+
+class FakeAgentDiscovery : AgentDiscovery {
+    var onNetwork = emptyList<DiscoveredAgent>()
+    var searches = 0
+    var running = 0
+
+    override fun start(onChanged: (List<DiscoveredAgent>) -> Unit): AutoCloseable {
+        searches++
+        running++
+        onChanged(onNetwork)
+        return AutoCloseable { running-- }
     }
 }

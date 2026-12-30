@@ -29,6 +29,13 @@ class AgentApiClient(
             setBody(PairRequest(pin))
         }.body()
 
+    suspend fun identify(baseUrl: String, nonce: String): IdentifyResponse =
+        httpClient.post("$baseUrl/identify") {
+            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
+            contentType(ContentType.Application.Json)
+            setBody(IdentifyRequest(nonce))
+        }.body()
+
     suspend fun installedApps(baseUrl: String, token: String): InstalledAppsResponse =
         httpClient.get("$baseUrl/apps/installed") {
             timeout { requestTimeoutMillis = 20_000 }

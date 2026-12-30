@@ -27,7 +27,10 @@ class IosAgentDiscovery : NSObject(), NSNetServiceBrowserDelegateProtocol,
         return AutoCloseable {
             serviceBrowser.stop()
             serviceBrowser.delegate = null
-            services.values.forEach { it.stop() }
+            services.values.forEach {
+                it.stop()
+                it.delegate = null // NSNetService does not keep it alive
+            }
             services.clear()
             resolved.clear()
             this.onChanged = null

@@ -162,6 +162,14 @@ fun DeckScreen(
             val recording = state.recording
             if (recording != null) RecordingBar(state, recording, onIntent)
             else DeckTopBar(state, connection.hosts, onIntent, onSelectHost, onSettings, openProfile) { dialog = it }
+            if (connection.isLost) {
+                Text(
+                    "Sem conexão com ${host.name}. Procurando na rede…",
+                    color = DeskColors.Warning,
+                    fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                )
+            }
             val profile = state.profile
             when {
                 profile != null -> DeckPages(profile, state, timers, connection.volumeMuted, connection.micMuted, onIntent, Modifier.weight(1f))

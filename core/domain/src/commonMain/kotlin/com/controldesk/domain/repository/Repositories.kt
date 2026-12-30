@@ -31,4 +31,7 @@ data class PairingResult(val token: String, val osType: OsType? = null)
 
 interface PairHostRemote {
     suspend fun pair(host: String, port: Int, pin: String): PairingResult
+
+    /** Which of [hosts] answers at this address, or null. Reveals no token, so any address may be asked. */
+    suspend fun recognize(hosts: List<PairedHost>, host: String, port: Int): PairedHost?
 }

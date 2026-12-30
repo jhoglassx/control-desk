@@ -248,6 +248,38 @@ async fn every_phone_route_needs_a_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn identify_proves_who_this_computer_is() {
+    let s = start_with_tokens("telefone-um\ntelefone-dois").await;
+    let features = s.local("GET", "/health").await.1["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("identify")));
+    let ask = |body: Value| {
+        let s = &s;
+        async move { s.raw("POST", "/identify", "Host: x\r\n", &body.to_string()).await }
+    };
+    // Computed with another implementation: HMAC(hex(SHA-256(token)), nonce).
+    let one = "2b32dbfa01036deb3cd9bd2653f57f2ffd375be112052f9345dd4265aa37ff95";
+    let two = "91afd05f35e4ded10064dcf477ae8ac691d3dd98f0c260f25863ec0163e37439";
+    let two_upper = "95d12332813d3c2a6349d189f7a7d7038fa3690b15a5231d781f14364fcb39ed";
+    let nonce = "0123456789abcdef".repeat(2);
+    assert_eq!(ask(json!({ "nonce": nonce })).await, (200, json!({ "proofs": [one, two] })));
+
+    let id = s.auth.paired()[0].id.clone();
+    s.raw("POST", "/setup/revoke", "Host: localhost\r\n", &json!({ "id": id }).to_string()).await;
+    assert_eq!(ask(json!({ "nonce": nonce })).await.1, json!({ "proofs": [two] }));
+    let upper = nonce.to_uppercase();
+    assert_eq!(ask(json!({ "nonce": upper })).await.1, json!({ "proofs": [two_upper] }), "used exactly as sent");
+
+    assert_eq!(ask(json!({ "nonce": "a".repeat(128) })).await.0, 200);
+    for bad in ["".into(), "a".repeat(31), "a".repeat(129), "g".repeat(32), "é".repeat(16)] {
+        let (status, reply) = ask(json!({ "nonce": bad })).await;
+        assert_eq!((status, reply.get("proofs")), (400, None), "{bad}");
+        assert_eq!(reply["message"], "Código de verificação inválido");
+    }
+    assert_eq!(ask(json!({})).await.0, 400);
+    assert_eq!(ask(json!({ "nonce": 1 })).await.0, 400);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deck_opens_applications_projects_and_addresses() {
     let s = start().await;
     let token = s.pair().await;

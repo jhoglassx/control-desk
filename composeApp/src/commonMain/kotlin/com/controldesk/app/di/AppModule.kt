@@ -13,6 +13,7 @@ import com.controldesk.domain.repository.AgentGateway
 import com.controldesk.domain.repository.DeckRepository
 import com.controldesk.domain.repository.HostPreferences
 import com.controldesk.domain.repository.PairHostRemote
+import com.controldesk.domain.usecase.FindHostUseCase
 import com.controldesk.domain.usecase.PairHostUseCase
 import com.controldesk.protocol.AgentApiClient
 import org.koin.core.module.Module
@@ -26,8 +27,9 @@ fun appModule(): Module = module {
     single<AgentGateway> { AgentGatewayImpl(get()) }
     single<PairHostRemote> { PairHostRemoteImpl(get()) }
     single<DeckRepository> { DeckRepositoryImpl(get(), get()) }
+    single { FindHostUseCase(get(), get(), get()) }
     single { PairHostUseCase(get(), get()) }
-    viewModel { ConnectionViewModel(get(), get()) }
+    viewModel { ConnectionViewModel(get(), get(), get()) }
     viewModel { DeckViewModel(get(), get(), get(), get()) }
     viewModel { PairHostViewModel(get(), get(), get()) }
 }

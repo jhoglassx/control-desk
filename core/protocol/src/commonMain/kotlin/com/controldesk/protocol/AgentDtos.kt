@@ -18,6 +18,13 @@ data class PairResponse(
 )
 
 @Serializable
+data class IdentifyRequest(val nonce: String)
+
+/** One proof for each phone paired with that computer. */
+@Serializable
+data class IdentifyResponse(val proofs: List<String> = emptyList())
+
+@Serializable
 data class InstalledAppInfo(
     val name: String,
     val bundlePath: String,

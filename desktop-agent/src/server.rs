@@ -25,7 +25,8 @@ const MAX_BODY: usize = 256 * 1024;
 /// Every profile travels together and keys carry their own pictures.
 const MAX_DECK: usize = 16 * 1024 * 1024;
 /// Portable features a phone may offer for this computer.
-const FEATURES: [&str; 10] = ["apps", "files", "audio", "devices", "deck", "text", "sounds", "obs", "system", "http"];
+const FEATURES: [&str; 11] =
+    ["apps", "files", "audio", "devices", "deck", "text", "sounds", "obs", "system", "http", "identify"];
 
 #[derive(Clone)]
 pub struct Context {
@@ -97,6 +98,7 @@ pub fn router(context: Context) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/pair", post(pair))
+        .route("/identify", post(identify))
         .route("/ws", get(websocket))
         .merge(setup)
         .merge(phone)
@@ -170,6 +172,21 @@ async fn pair(State(c): State<Context>, ConnectInfo(peer): ConnectInfo<SocketAdd
             Err(Failure(StatusCode::TOO_MANY_REQUESTS, "Too many invalid PIN attempts. Try again in 5 minutes.".into()))
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct IdentifyRequest {
+    nonce: String,
+}
+
+/// Lets a paired phone recognise this computer at a new address before sending its token there.
+async fn identify(State(c): State<Context>, raw: Bytes) -> Reply {
+    let request: IdentifyRequest = body(&raw)?;
+    let nonce = request.nonce;
+    if !(32..=128).contains(&nonce.len()) || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Failure(StatusCode::BAD_REQUEST, "Código de verificação inválido".into()));
+    }
+    ok(json!({ "proofs": c.auth.proofs(&nonce) }))
 }
 
 // ---- setup ----

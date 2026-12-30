@@ -2,6 +2,7 @@ package com.controldesk.data
 
 import com.controldesk.domain.error.ControlDeskError
 import com.controldesk.domain.model.OsType
+import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.repository.PairHostRemote
 import com.controldesk.domain.repository.PairingResult
 import com.controldesk.protocol.AgentApiClient
@@ -10,6 +11,9 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.ResponseException
 import io.ktor.http.HttpStatusCode
 import io.ktor.util.network.UnresolvedAddressException
+import kotlinx.coroutines.CancellationException
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 class PairHostRemoteImpl(
     private val api: AgentApiClient,
@@ -47,5 +51,20 @@ class PairHostRemoteImpl(
             if (offline) throw ControlDeskError.Offline()
             throw ControlDeskError.Generic(error.message ?: "Falha no pareamento")
         }
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    override suspend fun recognize(hosts: List<PairedHost>, host: String, port: Int): PairedHost? {
+        val known = hosts.filter { it.token.isNotBlank() }
+        if (known.isEmpty()) return null
+        val nonce = Uuid.random().toHexString()
+        val proofs = try {
+            api.identify(agentBaseUrl(host, port), nonce).proofs
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            return null // off, or too old to identify itself
+        }
+        return known.find { proofOf(it.token, nonce) in proofs }
     }
 }

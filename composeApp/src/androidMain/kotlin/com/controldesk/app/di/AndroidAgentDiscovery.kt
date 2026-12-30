@@ -4,8 +4,12 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.controldesk.domain.repository.AgentDiscovery
 import com.controldesk.domain.repository.DiscoveredAgent
+import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidAgentDiscovery(context: Context) : AgentDiscovery {
@@ -20,6 +24,7 @@ class AndroidAgentDiscovery(context: Context) : AgentDiscovery {
             acquire()
         }
         val active = AtomicBoolean(true)
+        val retries = Handler(Looper.getMainLooper())
         val found = linkedMapOf<String, DiscoveredAgent>()
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -36,12 +41,18 @@ class AndroidAgentDiscovery(context: Context) : AgentDiscovery {
             }
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), ignoreCase = true)) return
-                @Suppress("DEPRECATION")
-                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                resolve(serviceInfo, RESOLVE_ATTEMPTS)
+            }
+
+            private fun resolve(service: NsdServiceInfo, attempts: Int) {
+                manager.resolveService(service, object : NsdManager.ResolveListener {
+                    /** Android may refuse to resolve two computers at once. */
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        if (attempts > 1) retries.postDelayed({ if (active.get()) resolve(service, attempts - 1) }, RETRY_MS)
+                    }
                     override fun onServiceResolved(info: NsdServiceInfo) {
                         if (!active.get()) return
-                        val address = info.host?.hostAddress ?: return
+                        val address = ipv4(info) ?: return
                         found[info.serviceName] = DiscoveredAgent(
                             name = info.serviceName.removePrefix("ControlDesk-").ifBlank { info.serviceName },
                             host = address,
@@ -59,7 +70,16 @@ class AndroidAgentDiscovery(context: Context) : AgentDiscovery {
         }
     }
 
+    /** The agent listens on IPv4 only, and a name may resolve to both kinds of address. */
+    @Suppress("DEPRECATION")
+    private fun ipv4(info: NsdServiceInfo): String? {
+        val addresses = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)
+        return addresses.firstOrNull { it is Inet4Address }?.hostAddress
+    }
+
     private companion object {
+        const val RESOLVE_ATTEMPTS = 6
+        const val RETRY_MS = 500L
         const val SERVICE_TYPE = "_controldesk._tcp."
     }
 }

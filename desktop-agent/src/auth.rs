@@ -55,6 +55,19 @@ fn hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
+/// HMAC-SHA256 (RFC 2104).
+fn hmac(key: &[u8], message: &[u8]) -> String {
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let digest =
+        |pad: u8, data: &[u8]| Sha256::new().chain_update(block.map(|b| b ^ pad)).chain_update(data).finalize();
+    hex(&digest(0x5c, &digest(0x36, message)))
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -164,6 +177,11 @@ impl Auth {
         self.state.lock().unwrap().paired.iter().any(|p| p.hash == wanted)
     }
 
+    /// One answer per paired phone. Only a phone that holds the token can recognise its own.
+    pub fn proofs(&self, nonce: &str) -> Vec<String> {
+        self.paired().iter().map(|p| hmac(p.hash.as_bytes(), nonce.as_bytes())).collect()
+    }
+
     pub fn paired(&self) -> Vec<Paired> {
         self.state.lock().unwrap().paired.clone()
     }
@@ -230,6 +248,18 @@ mod tests {
         assert_eq!(auth.revoke(None).unwrap(), 1);
         assert!(!Auth::open(&dir).unwrap().is_valid("old-two"), "revoked tokens are not re-imported");
         assert!(dir.join("agent_tokens.txt").exists());
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        assert_eq!(
+            hmac(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert_eq!(
+            hmac(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First"),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
     }
 
     #[cfg(unix)]

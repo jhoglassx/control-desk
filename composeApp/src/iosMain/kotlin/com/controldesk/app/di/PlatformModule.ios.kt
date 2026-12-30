@@ -13,10 +13,10 @@ actual fun platformModule(): Module = module {
     single<FileStore> { IosFileStore() }
     single<DeckAlarm> { IosDeckAlarm() }
     single<AgentDiscovery> {
-        val discovery = IosAgentDiscovery()
         object : AgentDiscovery {
+            // Each search needs its own, because two can run at the same time.
             override fun start(onChanged: (List<com.controldesk.domain.repository.DiscoveredAgent>) -> Unit): AutoCloseable =
-                discovery.start(onChanged)
+                IosAgentDiscovery().start(onChanged)
         }
     }
     single { HttpClient(Darwin) { installControlDeskPlugins() } }
