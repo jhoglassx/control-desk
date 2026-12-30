@@ -1,9 +1,8 @@
-use crate::files::private_options;
+use crate::files::write_private;
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -99,14 +98,10 @@ impl Auth {
     }
 
     fn save(&self, paired: &[Paired]) -> Result<()> {
-        let temporary = self.file.with_extension("tmp");
-        let write = || -> std::io::Result<()> {
-            let mut out = private_options().write(true).create(true).truncate(true).open(&temporary)?;
-            out.write_all(&serde_json::to_vec_pretty(paired)?)?;
-            out.sync_all()?;
-            std::fs::rename(&temporary, &self.file)
-        };
-        write().map_err(|e| format!("Não foi possível salvar os aparelhos: {e}"))
+        serde_json::to_vec_pretty(paired)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| write_private(&self.file, &raw))
+            .map_err(|e| format!("Não foi possível salvar os aparelhos: {e}"))
     }
 
     pub fn new_pin(&self) -> String {

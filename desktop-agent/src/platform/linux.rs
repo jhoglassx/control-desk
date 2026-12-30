@@ -1,14 +1,17 @@
 //! Linux: X11 (EWMH) directly, GNOME on Wayland through a small shell extension.
 //! Sound uses `pactl`, which talks to both PulseAudio and PipeWire (Ubuntu's default).
-use super::{AudioAction, Platform};
-use crate::keys::{Combo, Key, Modifier};
+use super::{AudioAction, Platform, SUSPEND_BLOCKED, SUSPEND_UNSUPPORTED};
+use crate::keys::{self, Combo, Key, Modifier, Piece};
 use crate::model::*;
 use crate::{files, process, Result};
 use std::collections::{BTreeMap, HashMap};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use zbus::blocking::{connection, Connection, Proxy};
+use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type};
 
 const SHORT: Duration = Duration::from_secs(3);
 const EXTENSION: &str = "control-desk@controldesk.com";
@@ -122,6 +125,10 @@ impl Linux {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let wayland = env("XDG_SESSION_TYPE") == "wayland" || !env("WAYLAND_DISPLAY").is_empty();
+        // An extension from an earlier version is replaced here and loaded at the next login.
+        if wayland && extension_dir().exists() {
+            let _ = install_extension();
+        }
         Linux { wayland, apps: Mutex::default() }
     }
 
@@ -157,27 +164,98 @@ impl Linux {
     }
 }
 
+fn session_bus() -> Result<Connection> {
+    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+    let mut cached = BUS.lock().unwrap();
+    if cached.is_none() {
+        let connection = connection::Builder::session()
+            .and_then(|b| b.method_timeout(SHORT).build())
+            .map_err(|_| "Sessão gráfica indisponível")?;
+        *cached = Some(connection);
+    }
+    Ok(cached.clone().unwrap())
+}
+
 /// Calls the extension over the session bus.
 fn gnome<A, R>(method: &str, arguments: &A) -> Result<R>
 where
-    A: serde::Serialize + zbus::zvariant::DynamicType,
-    R: serde::de::DeserializeOwned + zbus::zvariant::Type,
+    A: serde::Serialize + DynamicType,
+    R: serde::de::DeserializeOwned + Type,
 {
-    static BUS: Mutex<Option<zbus::blocking::Connection>> = Mutex::new(None);
-    let bus = {
-        let mut cached = BUS.lock().unwrap();
-        if cached.is_none() {
-            let connection = zbus::blocking::connection::Builder::session()
-                .and_then(|b| b.method_timeout(SHORT).build())
-                .map_err(|_| "Sessão gráfica indisponível")?;
-            *cached = Some(connection);
-        }
-        cached.clone().unwrap()
-    };
+    let bus = session_bus()?;
     let name = "com.controldesk.Shell";
     let reply = bus.call_method(Some(name), "/com/controldesk/Shell", Some(name), method, arguments);
-    let reply = reply.map_err(|_| "A extensão Control Desk do GNOME não está ativa. Abra a configuração do agente.")?;
+    let reply = reply.map_err(|error| match error {
+        zbus::Error::MethodError(name, ..) if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" => {
+            "Saia da sessão do Ubuntu e entre de novo para terminar a atualização do Control Desk."
+        }
+        _ => "A extensão Control Desk do GNOME não está ativa. Abra a configuração do agente.",
+    })?;
     reply.body().deserialize::<R>().map_err(|e| e.to_string())
+}
+
+/// logind, which owns sessions and sleep. No call here may open a password dialog.
+struct Logind(Connection);
+
+impl Logind {
+    fn open() -> zbus::Result<Self> {
+        connection::Builder::system()?.method_timeout(SHORT).build().map(Logind)
+    }
+
+    fn at<'a>(&self, path: &'a str, interface: &'a str) -> zbus::Result<Proxy<'a>> {
+        Proxy::new(&self.0, "org.freedesktop.login1", path, interface)
+    }
+
+    fn manager(&self) -> zbus::Result<Proxy<'static>> {
+        self.at("/org/freedesktop/login1", "org.freedesktop.login1.Manager")
+    }
+
+    /// GNOME starts the agent under the user's service manager, outside any session, so the
+    /// session is the one logind reports as the user's display.
+    fn session(&self) -> zbus::Result<OwnedObjectPath> {
+        let user: OwnedObjectPath = self.manager()?.call("GetUser", &(unsafe { libc::getuid() },))?;
+        let display: OwnedValue = self.at(user.as_str(), "org.freedesktop.login1.User")?.get_property("Display")?;
+        Ok(<(String, OwnedObjectPath)>::try_from(display)?.1)
+    }
+
+    fn check_suspend(&self) -> zbus::Result<Result<()>> {
+        let manager = self.manager()?;
+        let answer: String = manager.call("CanSuspend", &())?;
+        let inhibitors: Vec<(String, String, String, String, u32, u32)> = manager.call("ListInhibitors", &())?;
+        let held = inhibitors.iter().any(|(what, _, _, mode, ..)| blocks_sleep(what, mode));
+        Ok(suspend_answer(&answer, held))
+    }
+
+    /// Asks the session to lock and waits for the desktop to confirm it.
+    fn lock(&self) -> zbus::Result<bool> {
+        let path = self.session()?;
+        let session = self.at(path.as_str(), "org.freedesktop.login1.Session")?;
+        session.call::<_, _, ()>("Lock", &())?;
+        let deadline = Instant::now() + SHORT;
+        while Instant::now() < deadline {
+            // Read again each time instead of trusting the proxy's cache.
+            let session = self.at(path.as_str(), "org.freedesktop.login1.Session")?;
+            if session.get_property::<bool>("LockedHint")? {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(false)
+    }
+}
+
+/// Before systemd 257 `CanSuspend` ignores blocks held by the user's own applications.
+fn blocks_sleep(what: &str, mode: &str) -> bool {
+    mode.starts_with("block") && what.split(':').any(|w| w == "sleep")
+}
+
+fn suspend_answer(answer: &str, held: bool) -> Result<()> {
+    match answer {
+        "na" => Err(SUSPEND_UNSUPPORTED.into()),
+        _ if held || answer.contains("inhibit") => Err(SUSPEND_BLOCKED.into()),
+        "yes" => Ok(()),
+        _ => Err("O Ubuntu exige um administrador para suspender. Veja se outra pessoa está conectada.".into()),
+    }
 }
 
 fn gnome_version() -> Option<u32> {
@@ -198,10 +276,80 @@ fn extension_files(version: u32) -> [(&'static str, String); 2] {
         format!("{imports}\n{body}\nfunction init() {{\n    return new Bridge();\n}}\n")
     };
     let metadata = serde_json::json!({
-        "uuid": EXTENSION, "name": "Control Desk", "version": 1, "url": "https://github.com/jhoglassx/control-desk",
+        "uuid": EXTENSION, "name": "Control Desk", "version": 2, "url": "https://github.com/jhoglassx/control-desk",
         "description": "Permite que o Control Desk liste e controle janelas.", "shell-version": [version.to_string()],
     });
     [("extension.js", script), ("metadata.json", metadata.to_string())]
+}
+
+fn extension_dir() -> PathBuf {
+    let base =
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| files::home().join(".local/share"));
+    base.join("gnome-shell/extensions").join(EXTENSION)
+}
+
+fn install_extension() -> Result<()> {
+    let version = gnome_version().ok_or("Não foi possível identificar a versão do GNOME")?;
+    let dir = extension_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (name, text) in extension_files(version) {
+        let file = dir.join(name);
+        if std::fs::read_to_string(&file).ok().as_ref() != Some(&text) {
+            std::fs::write(file, text).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Types on GNOME in the best way the focused window offers.
+fn type_on_wayland(text: &str) -> Result<()> {
+    let tap = |symbol: u32| gnome::<_, bool>("Keys", &(vec![symbol],));
+    let mut input: String = gnome("Input", &())?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while input == "busy" && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        input = gnome("Input", &())?;
+    }
+    match input.as_str() {
+        "busy" => Err("O GNOME está ocupado. Tente de novo.".into()),
+        // Pieces fit in one Wayland message; the pause keeps the next from replacing this one.
+        "text" => keys::pieces(text, 200).iter().try_for_each(|piece| {
+            let accepted = match piece {
+                Piece::Key(key) => tap(keysym(*key))?,
+                Piece::Text(units) => gnome("Type", &(String::from_utf16_lossy(units),))?,
+            };
+            std::thread::sleep(Duration::from_millis(50));
+            accepted.then_some(()).ok_or_else(|| "O campo de texto perdeu o foco".into())
+        }),
+        "x11" => x11::type_text(
+            text,
+            Some(&|codes| {
+                let codes: Vec<u32> = codes.iter().map(|c| *c as u32 - 8).collect(); // X11 adds 8 to kernel codes
+                gnome::<_, bool>("Press", &(codes,)).map(|_| ())
+            }),
+        ),
+        _ if !text.is_ascii() => Err("Esta janela só aceita texto sem acentos e sem emojis".into()),
+        _ => text.chars().try_for_each(|c| {
+            tap(match c {
+                '\n' => keysym(Key::Enter),
+                '\t' => keysym(Key::Tab),
+                c => c as u32,
+            })?;
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(())
+        }),
+    }
+}
+
+/// `paplay` does not read MP3 on Ubuntu 22.04. Neither player looks for wildcards in the path.
+fn player(path: &Path) -> Command {
+    let mp3 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    let mut command = Command::new(if mp3 { "mpg123" } else { "paplay" });
+    if mp3 {
+        command.args(["-q", "-o", "pulse"]);
+    }
+    command.arg(path);
+    command
 }
 
 impl Platform for Linux {
@@ -227,14 +375,7 @@ impl Platform for Linux {
                     .into(),
             );
         }
-        let version = gnome_version().ok_or("Não foi possível identificar a versão do GNOME")?;
-        let base =
-            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| files::home().join(".local/share"));
-        let dir = base.join("gnome-shell/extensions").join(EXTENSION);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        for (name, text) in extension_files(version) {
-            std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
-        }
+        install_extension()?;
         if process::run("gnome-extensions", &["enable", EXTENSION], SHORT).is_err() {
             // The running shell has not seen the new extension yet; enable it for the next login.
             let get = ["get", "org.gnome.shell", "enabled-extensions"];
@@ -437,6 +578,50 @@ impl Platform for Linux {
         }
     }
 
+    fn type_text(&self, text: &str) -> Result<()> {
+        if self.wayland {
+            type_on_wayland(text)
+        } else {
+            x11::type_text(text, None)
+        }
+    }
+
+    fn play_sound(&self, path: &Path, started: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<()> {
+        let mut command = player(path);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let agent = std::process::id();
+        // The player dies with this thread, so also when the agent is killed.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() as u32 != agent {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().map_err(|_| "Instale os pacotes mpg123 e pulseaudio-utils para tocar sons")?;
+        let begin = Instant::now();
+        let mut playing = false;
+        loop {
+            if stopped() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(());
+            }
+            match child.try_wait() {
+                Ok(None) if !playing && begin.elapsed() > Duration::from_millis(300) => {
+                    // A file it cannot play makes the player leave before this.
+                    playing = true;
+                    started();
+                }
+                Ok(None) => {}
+                Ok(Some(status)) if status.success() => return Ok(()),
+                _ => return Err("O Ubuntu não conseguiu tocar este arquivo".into()),
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
     fn audio_devices(&self) -> Result<Vec<Device>> {
         let mut devices = Vec::new();
         for direction in ["sink", "source"] {
@@ -469,6 +654,34 @@ impl Platform for Linux {
 
     fn camera_action(&self, device: &Device, action: &str, value: Option<bool>) -> Result<()> {
         camera::act(device, action, value)
+    }
+
+    fn lock(&self) -> Result<()> {
+        let setting = ["get", "org.gnome.desktop.lockdown", "disable-lock-screen"];
+        if process::run("gsettings", &setting, SHORT).is_ok_and(|v| v == "true") {
+            return Err("O bloqueio de tela está desativado neste computador.".into());
+        }
+        let name = "org.gnome.ScreenSaver";
+        let saver = |method| {
+            session_bus()?
+                .call_method(Some(name), "/org/gnome/ScreenSaver", Some(name), method, &())
+                .map_err(|e| e.to_string())
+        };
+        // GNOME answers when the lock screen is up, and not at all if it already was.
+        let active = || saver("GetActive").is_ok_and(|r| r.body().deserialize::<bool>().unwrap_or(false));
+        if saver("Lock").is_ok() || active() || Logind::open().and_then(|l| l.lock()).unwrap_or(false) {
+            return Ok(());
+        }
+        Err("O computador não confirmou o bloqueio da tela. Veja se ele tem um bloqueador de tela.".into())
+    }
+
+    fn check_suspend(&self) -> Result<()> {
+        Logind::open().and_then(|l| l.check_suspend()).map_err(|_| "O Ubuntu não respondeu ao pedido de suspensão.")?
+    }
+
+    fn suspend(&self) -> Result<()> {
+        let suspend = |l: Logind| l.manager()?.call::<_, _, ()>("Suspend", &(false,));
+        Logind::open().and_then(suspend).map_err(|e| e.to_string())
     }
 
     fn audio_interval(&self) -> Duration {
@@ -597,10 +810,13 @@ fn keysym(key: Key) -> u32 {
 mod x11 {
     use super::{RawWindow, Result};
     use std::collections::HashMap;
+    use std::thread::sleep;
+    use std::time::Duration;
     use x11rb::connection::Connection;
     use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{
-        Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, Window, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+        Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, KeyButMask, Window, KEY_PRESS_EVENT,
+        KEY_RELEASE_EVENT,
     };
     use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::rust_connection::RustConnection;
@@ -655,6 +871,121 @@ mod x11 {
             }
             Err("A janela não está mais disponível. Atualize a lista.".into())
         }
+
+        /// Every key code with its symbols, the unshifted one first.
+        fn keyboard(&self) -> Result<Vec<(u8, Vec<u32>)>> {
+            let (first, last) = (self.connection.setup().min_keycode, self.connection.setup().max_keycode);
+            let mapping =
+                self.connection.get_keyboard_mapping(first, last - first + 1).map_err(fail)?.reply().map_err(fail)?;
+            let rows = mapping.keysyms.chunks(mapping.keysyms_per_keycode as usize);
+            Ok((first..=last).zip(rows.map(<[u32]>::to_vec)).collect())
+        }
+
+        fn key(&self, kind: u8, code: u8) -> Result<()> {
+            let sent = self.connection.xtest_fake_input(kind, code, 0, x11rb::NONE, 0, 0, 0);
+            sent.map_err(fail)?.check().map_err(fail)
+        }
+
+        /// The same symbol with and without Shift.
+        fn assign(&self, code: u8, symbol: u32) -> Result<()> {
+            let sent = self.connection.change_keyboard_mapping(1, code, 2, &[symbol, symbol]);
+            sent.map_err(fail)?.check().map_err(fail)
+        }
+    }
+
+    /// Presses and releases each key code.
+    type Press<'a> = dyn Fn(&[u8]) -> Result<()> + 'a;
+
+    /// Unused key codes lent to a text, empty again when it ends, even with an error.
+    struct Lent<'a>(&'a Display, Vec<u8>);
+
+    impl Drop for Lent<'_> {
+        fn drop(&mut self) {
+            sleep(SETTLE);
+            for code in &self.1 {
+                let _ = self.0.assign(*code, 0);
+            }
+        }
+    }
+
+    /// Time for programs to read what was typed, or a new keyboard mapping.
+    const SETTLE: Duration = Duration::from_millis(100);
+    const SPARE_KEYS: usize = 24;
+
+    fn symbol(c: char) -> u32 {
+        match c as u32 {
+            latin @ (0x20..=0x7e | 0xa0..=0xff) => latin,
+            other => 0x0100_0000 | other,
+        }
+    }
+
+    /// Splits text where it needs more different characters than there are keys to lend.
+    pub fn batches(text: &str, keys: usize) -> Vec<(Vec<char>, String)> {
+        let mut batches: Vec<(Vec<char>, String)> = vec![Default::default()];
+        for c in text.chars() {
+            let (known, _) = batches.last().unwrap();
+            let new = c != '\n' && c != '\t' && !known.contains(&c);
+            if new && known.len() == keys {
+                batches.push(Default::default());
+            }
+            let (known, run) = batches.last_mut().unwrap();
+            if new {
+                known.push(c);
+            }
+            run.push(c);
+        }
+        batches
+    }
+
+    /// Lends unused key codes to the characters, whatever the layout. The codes are pressed by
+    /// `shell` when given, because XTEST asks for permission on Wayland.
+    pub fn type_text(text: &str, shell: Option<&Press>) -> Result<()> {
+        let display = Display::open()?;
+        let rows = display.keyboard()?;
+        let find = |symbol: u32| rows.iter().find(|(_, s)| s[0] == symbol).map(|(code, _)| *code);
+        // Code 8 is zero for the kernel, which means no key.
+        let unused = rows.iter().rev().filter(|(code, s)| *code > 8 && s.iter().all(|s| *s == 0));
+        let spare: Vec<u8> = unused.map(|(code, _)| *code).take(SPARE_KEYS).collect();
+        if spare.is_empty() {
+            return Err("Este teclado não tem teclas livres para digitar textos".into());
+        }
+        let tap = |codes: &[u8]| -> Result<()> {
+            codes.chunks(20).try_for_each(|codes| {
+                match shell {
+                    Some(press) => press(codes)?,
+                    None => codes.iter().try_for_each(|code| {
+                        display.key(KEY_PRESS_EVENT, *code)?;
+                        display.key(KEY_RELEASE_EVENT, *code)
+                    })?,
+                }
+                sleep(Duration::from_millis(5 * codes.len() as u64));
+                Ok(())
+            })
+        };
+        let pointer = display.connection.query_pointer(display.root).map_err(fail)?.reply().map_err(fail)?;
+        // Programs apply Caps Lock themselves, so it is off while typing.
+        let caps = find(0xffe5).filter(|_| u16::from(pointer.mask) & u16::from(KeyButMask::LOCK) != 0);
+        caps.map_or(Ok(()), |code| tap(&[code]))?;
+        let mut lent = Lent(&display, Vec::new());
+        let mut type_batch = |(known, run): (Vec<char>, String)| -> Result<()> {
+            sleep(SETTLE);
+            for (code, c) in spare.iter().zip(&known) {
+                if !lent.1.contains(code) {
+                    lent.1.push(*code);
+                }
+                display.assign(*code, symbol(*c))?;
+            }
+            sleep(SETTLE);
+            let codes = run.chars().map(|c| match c {
+                '\n' => find(0xff0d),
+                '\t' => find(0xff09),
+                c => known.iter().position(|k| *k == c).map(|i| spare[i]),
+            });
+            tap(&codes.collect::<Option<Vec<u8>>>().ok_or("Tecla não disponível neste layout de teclado")?)
+        };
+        let result = batches(text, spare.len()).into_iter().try_for_each(&mut type_batch);
+        drop(lent);
+        caps.map_or(Ok(()), |code| tap(&[code])).and(result)
     }
 
     pub fn available() -> bool {
@@ -724,32 +1055,20 @@ mod x11 {
 
     pub fn keys(symbols: &[u32]) -> Result<()> {
         let display = Display::open()?;
-        let setup = display.connection.setup();
-        let (first, last) = (setup.min_keycode, setup.max_keycode);
-        let mapping =
-            display.connection.get_keyboard_mapping(first, last - first + 1).map_err(fail)?.reply().map_err(fail)?;
         let mut codes: HashMap<u32, u8> = HashMap::new();
         // Only the unshifted level: the shortcut itself says whether Shift is held.
-        for (index, symbols) in mapping.keysyms.chunks(mapping.keysyms_per_keycode as usize).enumerate() {
-            codes.entry(symbols[0]).or_insert(first + index as u8);
+        for (code, symbols) in display.keyboard()? {
+            codes.entry(symbols[0]).or_insert(code);
         }
         let codes: Vec<u8> = symbols
             .iter()
             .map(|s| codes.get(s).copied().ok_or("Tecla não disponível neste layout de teclado"))
             .collect::<std::result::Result<_, _>>()?;
-        let press = |kind, code| -> Result<()> {
-            display
-                .connection
-                .xtest_fake_input(kind, code, 0, x11rb::NONE, 0, 0, 0)
-                .map_err(fail)?
-                .check()
-                .map_err(fail)
-        };
         for code in &codes {
-            press(KEY_PRESS_EVENT, *code)?;
+            display.key(KEY_PRESS_EVENT, *code)?;
         }
         for code in codes.iter().rev() {
-            press(KEY_RELEASE_EVENT, *code)?;
+            display.key(KEY_RELEASE_EVENT, *code)?;
         }
         Ok(())
     }
@@ -914,6 +1233,34 @@ mod tests {
         assert_eq!(camera.settings["focusMode"], "continuous");
         assert_eq!(camera.settings["exposureMode"], "locked");
         assert_eq!(camera.enabled, None);
+    }
+
+    #[test]
+    fn typing_lends_a_key_to_each_different_character() {
+        let batches = |text| x11::batches(text, 2);
+        let batch = |known: &str, run: &str| (known.chars().collect::<Vec<_>>(), run.to_string());
+        assert_eq!(batches("éa\naé\t"), [batch("éa", "éa\naé\t")]);
+        assert_eq!(batches("ab😀a"), [batch("ab", "ab"), batch("😀a", "😀a")]);
+        assert_eq!(batches("ab\nc"), [batch("ab", "ab\n"), batch("c", "c")]);
+    }
+
+    #[test]
+    fn each_format_has_a_player_and_the_path_is_one_argument() {
+        for (path, program) in [("/a/x y;*.MP3", "mpg123"), ("/a/[1].wav", "paplay")] {
+            let command = player(Path::new(path));
+            assert_eq!((command.get_program(), command.get_args().last()), (program.as_ref(), Some(path.as_ref())));
+        }
+    }
+
+    #[test]
+    fn suspension_respects_blocks_and_policy() {
+        assert!(blocks_sleep("shutdown:sleep", "block") && blocks_sleep("sleep", "block-weak"));
+        assert!(!blocks_sleep("sleep", "delay") && !blocks_sleep("idle:handle-suspend-key", "block"));
+        assert_eq!(suspend_answer("yes", false), Ok(()));
+        assert_eq!(suspend_answer("yes", true).unwrap_err(), SUSPEND_BLOCKED);
+        assert_eq!(suspend_answer("challenge-inhibitor-blocked", false).unwrap_err(), SUSPEND_BLOCKED);
+        assert_eq!(suspend_answer("na", false).unwrap_err(), SUSPEND_UNSUPPORTED);
+        assert!(suspend_answer("no", false).is_err() && suspend_answer("challenge", false).is_err());
     }
 
     #[test]

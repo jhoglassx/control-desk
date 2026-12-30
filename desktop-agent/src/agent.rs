@@ -2,13 +2,16 @@
 use crate::keys;
 use crate::logging::log;
 use crate::model::*;
+use crate::obs::{self, ObsControl};
 use crate::platform::{AudioAction, Platform, CAMERA_MODES};
-use crate::Result;
+use crate::sounds::Sounds;
+use crate::{files, Result};
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 const WINDOW_INTERVAL: Duration = Duration::from_millis(500);
@@ -34,12 +37,18 @@ const HIDDEN: [&str; 14] = [
 const PROTECTED: [&str; 3] = ["finder", "explorer", "windows explorer"];
 
 pub struct Agent {
-    platform: Box<dyn Platform>,
+    platform: Arc<dyn Platform>,
+    home: PathBuf,
+    sounds: Sounds,
+    /// Shortcuts and text from different phones never mix.
+    keyboard: Mutex<()>,
     icons: Mutex<HashMap<String, Option<String>>>,
     pins: Mutex<Option<(Instant, Vec<App>)>>,
     device_lock: Mutex<()>,
+    suspending: Mutex<Option<SystemTime>>,
     pub apps: watch::Sender<Arc<Vec<App>>>,
     pub audio: watch::Sender<Option<Audio>>,
+    pub obs: Arc<ObsControl>,
     refresh: Mutex<Option<Sender<()>>>,
 }
 
@@ -52,13 +61,50 @@ fn same_app(a: &App, b: &App) -> bool {
     }
 }
 
+const MAX_STEPS: usize = 50;
+const MAX_WAIT_MS: u64 = 30_000;
+/// Lets the phone receive its answer before the network goes away.
+const SUSPEND_DELAY: Duration = Duration::from_secs(1);
+/// Taps this close together are one request.
+const SUSPEND_REPEAT: Duration = Duration::from_secs(10);
+
+enum LevelChange {
+    Toggle,
+    By(i32),
+    To(i32),
+}
+
+/// `mute` toggles, `+5` and `-5` are relative and `40` is a level.
+fn level_change(value: &str) -> Result<LevelChange> {
+    let number = value.parse::<i32>().map_err(|_| "Volume inválido");
+    match value.as_bytes().first() {
+        _ if value == "mute" => Ok(LevelChange::Toggle),
+        Some(b'+' | b'-') => Ok(LevelChange::By(number?)),
+        _ => Ok(LevelChange::To(number?)),
+    }
+}
+
 impl Agent {
     pub fn new(platform: Box<dyn Platform>) -> Arc<Self> {
+        Self::build(platform, files::home(), obs::system_config_dir())
+    }
+
+    /// `home` limits the files a phone can reach and is where the settings of OBS are looked for.
+    pub fn with_home(platform: Box<dyn Platform>, home: PathBuf) -> Arc<Self> {
+        Self::build(platform, home, None)
+    }
+
+    fn build(platform: Box<dyn Platform>, home: PathBuf, config_dir: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Agent {
-            platform,
+            obs: ObsControl::new(obs::config_dirs(std::env::consts::OS, &home, config_dir)),
+            platform: platform.into(),
+            home,
+            sounds: Sounds::default(),
+            keyboard: Mutex::default(),
             icons: Mutex::default(),
             pins: Mutex::default(),
             device_lock: Mutex::default(),
+            suspending: Mutex::default(),
             apps: watch::channel(Arc::new(Vec::new())).0,
             audio: watch::channel(None).0,
             refresh: Mutex::default(),
@@ -69,8 +115,13 @@ impl Agent {
         self.platform.as_ref()
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     /// Publishes changes only while a phone is connected.
     pub fn start_watching(self: &Arc<Self>) {
+        self.obs.start_watching();
         let (sender, receiver) = channel();
         *self.refresh.lock().unwrap() = Some(sender);
         let agent = Arc::downgrade(self);
@@ -272,7 +323,7 @@ impl Agent {
         if path.is_empty() {
             return Err("Nenhum aplicativo informado".into());
         }
-        if path.starts_with('-') || project.is_some_and(|p| !std::path::Path::new(p).is_absolute()) {
+        if path.starts_with('-') || project.is_some_and(|p| !Path::new(p).is_absolute()) {
             return Err("Caminho inválido".into());
         }
         if project.is_none() {
@@ -288,7 +339,7 @@ impl Agent {
                 return Ok(());
             }
         }
-        if project.is_some_and(|p| !std::path::Path::new(p).exists()) {
+        if project.is_some_and(|p| !Path::new(p).exists()) {
             return Err("O projeto ou documento não foi encontrado".into());
         }
         self.platform.open_app(path, project)?;
@@ -394,14 +445,164 @@ impl Agent {
         };
         if let Some(combo) = combo {
             std::thread::sleep(Duration::from_millis(120));
-            self.platform.send_keys(&keys::parse(combo)?)?;
+            self.press(combo)?;
         }
         self.nudge();
         Ok(())
     }
 
     pub fn hotkey(&self, request: &HotkeyRequest) -> Result<()> {
-        self.platform.send_keys(&keys::parse(&request.keys)?)
+        self.press(&request.keys)
+    }
+
+    fn press(&self, combo: &str) -> Result<()> {
+        let combo = keys::parse(combo)?;
+        let _one_at_a_time = self.keyboard.lock().unwrap();
+        self.platform.send_keys(&combo)
+    }
+
+    // ---- deck ----
+
+    /// Runs the steps of one key in order and stops at the first failure. Everything that can be
+    /// checked beforehand is, so a mistyped last step does not leave the others half done.
+    pub fn run_deck(&self, actions: &[DeckAction]) -> Result<()> {
+        if actions.len() > MAX_STEPS {
+            return Err(format!("Uma tecla pode ter até {MAX_STEPS} ações"));
+        }
+        let mut waiting = 0u64;
+        for (index, action) in actions.iter().enumerate() {
+            let value = action.value.trim();
+            match action.kind.as_str() {
+                "delay" => waiting = waiting.saturating_add(value.parse::<u64>().map_err(|_| "Pausa inválida")?),
+                "keys" => {
+                    keys::parse(value)?;
+                }
+                "text" => {
+                    keys::text(&action.value)?;
+                }
+                "sound" => {
+                    files::sound(&self.home, &action.value)?;
+                }
+                "stop_sounds" => {}
+                "obs" => obs::check(value, &action.extra)?,
+                "system" => match value {
+                    "lock" => {}
+                    "sleep" if index + 1 < actions.len() => {
+                        return Err("Suspender precisa ser a última ação da tecla.".into())
+                    }
+                    "sleep" => self.platform.check_suspend()?,
+                    _ => return Err("Ação do sistema desconhecida. Atualize o Control Desk no computador.".into()),
+                },
+                "volume" | "mic" => {
+                    level_change(value)?;
+                }
+                "open" | "close" | "website" | "output" | "input" if !value.is_empty() => {}
+                "open" | "close" | "website" | "output" | "input" => {
+                    return Err("Ação incompleta. Edite a tecla.".into())
+                }
+                _ => return Err("Ação desconhecida. Atualize o Control Desk no computador.".into()),
+            }
+        }
+        if waiting > MAX_WAIT_MS {
+            return Err(format!("As pausas de uma tecla somam no máximo {} segundos", MAX_WAIT_MS / 1000));
+        }
+        actions.iter().try_for_each(|action| self.run_step(action))
+    }
+
+    fn run_step(&self, action: &DeckAction) -> Result<()> {
+        let value = action.value.trim();
+        match action.kind.as_str() {
+            "delay" => {
+                std::thread::sleep(Duration::from_millis(value.parse().unwrap_or(0)));
+                Ok(())
+            }
+            "open" => self.launch(&LaunchRequest {
+                target: value.into(),
+                project_path: Some(action.extra.clone()),
+                ..Default::default()
+            }),
+            "close" => self.close_every_window(value, action.extra.trim()),
+            "website" => self.open_url(&BrowserOpenRequest { url: value.into(), browser: None }),
+            "keys" => self.press(value),
+            "text" => {
+                let text = keys::text(&action.value)?;
+                let _one_at_a_time = self.keyboard.lock().unwrap();
+                self.platform.type_text(&text)
+            }
+            "sound" => self.sounds.toggle(&self.platform, files::sound(&self.home, &action.value)?),
+            "stop_sounds" => {
+                self.sounds.stop_all();
+                Ok(())
+            }
+            "obs" => self.obs.run(value, &action.extra),
+            "system" if value == "lock" => self.platform.lock(),
+            "system" => self.suspend_soon(),
+            "volume" | "mic" => {
+                let device = self.default_device(if action.kind == "mic" { AUDIO_INPUT } else { AUDIO_OUTPUT })?;
+                let current = device.level.unwrap_or(0);
+                match level_change(value)? {
+                    LevelChange::Toggle => {
+                        let muted = device.muted == Some(true) || device.level.is_some_and(|l| l <= 1);
+                        self.set_audio(&device, None, Some(!muted))
+                    }
+                    LevelChange::By(delta) => self.set_audio(&device, Some(current.saturating_add(delta)), None),
+                    LevelChange::To(level) => self.set_audio(&device, Some(level), None),
+                }
+            }
+            _ => {
+                let request =
+                    DeviceActionRequest { device_id: value.into(), action: "SET_DEFAULT".into(), ..Default::default() };
+                self.device_action(&request).map(|_| ())
+            }
+        }
+    }
+
+    fn suspend_soon(&self) -> Result<()> {
+        // The steps before this one may have taken a while or started something that blocks it.
+        self.platform.check_suspend()?;
+        let mut asked = self.suspending.lock().unwrap();
+        // Wall clock: a second tap must not wait out the sleep and suspend the computer again.
+        if asked.is_some_and(|at| at.elapsed().is_ok_and(|e| e < SUSPEND_REPEAT)) {
+            return Ok(());
+        }
+        *asked = Some(SystemTime::now());
+        let platform = self.platform.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SUSPEND_DELAY);
+            if let Err(error) = platform.suspend() {
+                log(&format!("[system] falha ao suspender: {error}"));
+            }
+        });
+        Ok(())
+    }
+
+    /// `target` is an application path or name; `display_name`, when sent, also identifies it,
+    /// because some shortcuts lead to a different path than their windows. System shells are left alone.
+    /// An application that is already closed is not an error: the next steps of the key still run.
+    fn close_every_window(&self, target: &str, display_name: &str) -> Result<()> {
+        let wanted = App { app_name: target.into(), bundle_path: Some(target.into()), ..Default::default() };
+        let (target, display_name) = (target.to_lowercase(), display_name.to_lowercase());
+        let windows = self.windows()?;
+        let blind = windows.is_empty() && self.platform.window_access() == Some(false);
+        let mut done = HashSet::new();
+        let mut outcome = Ok(());
+        for app in windows {
+            let name = app.app_name.to_lowercase();
+            if !(same_app(&app, &wanted) || name == target || (!display_name.is_empty() && name == display_name)) {
+                continue;
+            }
+            // Store apps on Windows share one process, so the path is part of the identity.
+            if !PROTECTED.contains(&name.as_str())
+                && (app.pid.is_none() || done.insert((app.pid, app.bundle_path.clone())))
+            {
+                outcome = outcome.and(self.platform.quit_app(&app));
+            }
+        }
+        if blind {
+            return Err("Sem acesso às janelas. Libere o acesso no computador e tente de novo.".into());
+        }
+        self.nudge();
+        outcome
     }
 
     // ---- audio ----

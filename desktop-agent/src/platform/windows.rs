@@ -1,20 +1,34 @@
 //! Windows: Win32 for windows and keys, the shell for applications, Core Audio for sound.
-use super::{AudioAction, Platform};
-use crate::keys::{Combo, Key, Modifier};
+use super::{AudioAction, Platform, SUSPEND_UNSUPPORTED};
+use crate::keys::{self, Combo, Key, Modifier, Piece};
 use crate::model::*;
 use crate::{process, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::sync::Mutex;
-use std::time::Duration;
-use windows::core::{w, Interface, BOOL, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, SIZE, WPARAM};
+use std::time::{Duration, Instant};
+use windows::core::{w, Interface, BOOL, GUID, HSTRING, PCWSTR, PWSTR};
+use windows::Foundation::TypedEventHandler;
+use windows::Media::Core::MediaSource;
+use windows::Media::Playback::MediaPlayer;
+use windows::Storage::StorageFile;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::EnhancedStorage::PKEY_FileDescription;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::{
+    GetPwrCapabilities, GetSystemPowerStatus, IsPwrSuspendAllowed, SetSuspendState, SYSTEM_POWER_CAPABILITIES,
+    SYSTEM_POWER_STATUS,
+};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
@@ -212,12 +226,51 @@ fn key_input(code: u16, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
 }
 
+/// A character by itself, independent of the keyboard layout.
+fn unicode_input(unit: u16, up: bool) -> INPUT {
+    let flags = if up { KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } else { KEYEVENTF_UNICODE };
+    let ki = KEYBDINPUT { wScan: unit, dwFlags: flags, ..Default::default() };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+}
+
 fn send(inputs: &[INPUT]) -> Result<()> {
     let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize == inputs.len() {
         Ok(())
     } else {
-        Err("O Windows bloqueou o atalho".into())
+        Err("O Windows bloqueou o envio de teclas".into())
+    }
+}
+
+/// A number set by an administrator; `None` when there is no such rule.
+fn policy(key: &str, name: &str) -> Option<u32> {
+    let text = process::run("reg", &["query", key, "/v", name], Duration::from_secs(3)).ok()?;
+    registry_number(&text)
+}
+
+fn registry_number(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()
+}
+
+/// Modern Standby computers have no classic sleep: they sleep by turning the screen off.
+fn modern_standby() -> bool {
+    let mut power = SYSTEM_POWER_CAPABILITIES::default();
+    unsafe { GetPwrCapabilities(&mut power) && power.AoAc }
+}
+
+/// Ordinary users hold the right to suspend, but it starts switched off in each process.
+fn enable_suspend_right() -> windows::core::Result<bool> {
+    unsafe {
+        let mut right = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+        right.Privileges[0] = LUID_AND_ATTRIBUTES { Attributes: SE_PRIVILEGE_ENABLED, ..Default::default() };
+        LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut right.Privileges[0].Luid)?;
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token)?;
+        let adjusted = AdjustTokenPrivileges(token, false, Some(&right), 0, None, None);
+        // It also succeeds when the user lacks the right; only the last error tells.
+        let granted = GetLastError() == ERROR_SUCCESS;
+        let _ = CloseHandle(token);
+        adjusted.map(|_| granted)
     }
 }
 
@@ -405,7 +458,8 @@ impl Platform for Windows {
     fn quit_app(&self, app: &App) -> Result<()> {
         // Programs end when their last window closes.
         let mut outcome = Ok(());
-        for window in self.windows()?.iter().filter(|w| w.pid == app.pid) {
+        // Store apps share one host process: the identity keeps the others open.
+        for window in self.windows()?.iter().filter(|w| w.pid == app.pid && w.bundle_path == app.bundle_path) {
             outcome = outcome.and(self.close_window(window));
         }
         outcome
@@ -440,6 +494,70 @@ impl Platform for Windows {
         send(&down.chain(up).collect::<Vec<_>>())
     }
 
+    fn type_text(&self, text: &str) -> Result<()> {
+        // Short bursts, because some programs lose input that arrives all at once.
+        keys::pieces(text, 20).iter().try_for_each(|piece| {
+            let inputs: Vec<INPUT> = match piece {
+                Piece::Key(key) => {
+                    let code = virtual_key(*key)?;
+                    vec![key_input(code, false), key_input(code, true)]
+                }
+                Piece::Text(units) => {
+                    units.iter().flat_map(|u| [unicode_input(*u, false), unicode_input(*u, true)]).collect()
+                }
+            };
+            send(&inputs)?;
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        })
+    }
+
+    /// The system's media player, without a window and inside this process.
+    fn play_sound(&self, path: &Path, started: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<()> {
+        com();
+        let (sender, events) = channel();
+        let (opened, ended, failed) = (sender.clone(), sender.clone(), sender.clone());
+        let open = || -> windows::core::Result<MediaPlayer> {
+            let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
+            let player = MediaPlayer::new()?;
+            player.CommandManager()?.SetIsEnabled(false)?; // keeps the media keys for other programs
+            player.MediaOpened(&TypedEventHandler::new(move |_, _| {
+                let _ = opened.send(SoundEvent::Opened);
+                Ok(())
+            }))?;
+            player.MediaEnded(&TypedEventHandler::new(move |_, _| {
+                let _ = ended.send(SoundEvent::Ended);
+                Ok(())
+            }))?;
+            player.MediaFailed(&TypedEventHandler::new(move |_, _| {
+                let _ = failed.send(SoundEvent::Failed);
+                Ok(())
+            }))?;
+            player.SetSource(&MediaSource::CreateFromStorageFile(&file)?)?;
+            player.Play()?;
+            Ok(player)
+        };
+        let player = open().map_err(fail)?;
+        let begin = Instant::now();
+        let mut playing = false;
+        let result = loop {
+            if stopped() {
+                break Ok(());
+            }
+            match events.recv_timeout(Duration::from_millis(50)) {
+                Ok(SoundEvent::Opened) => {
+                    playing = true;
+                    started();
+                }
+                Ok(SoundEvent::Ended) => break Ok(()),
+                Err(_) if playing || begin.elapsed() < Duration::from_secs(5) => {}
+                _ => break Err("O Windows não conseguiu tocar este arquivo".into()),
+            }
+        };
+        let _ = player.Close();
+        result
+    }
+
     fn audio_devices(&self) -> Result<Vec<Device>> {
         com();
         audio::devices().map_err(fail)
@@ -459,6 +577,53 @@ impl Platform for Windows {
         com();
         camera::act(device, action, value)
     }
+
+    fn lock(&self) -> Result<()> {
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System";
+        if policy(key, "DisableLockWorkstation").is_some_and(|v| v != 0) {
+            return Err("O bloqueio de tela foi desativado pelo administrador deste computador.".into());
+        }
+        unsafe { LockWorkStation() }.map_err(|_| "O Windows recusou o bloqueio da tela.".into())
+    }
+
+    fn check_suspend(&self) -> Result<()> {
+        if modern_standby() {
+            return Ok(());
+        }
+        if !unsafe { IsPwrSuspendAllowed() } {
+            return Err(SUSPEND_UNSUPPORTED.into());
+        }
+        let mut status = SYSTEM_POWER_STATUS::default();
+        let battery = unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0;
+        // "Allow standby states (S1-S3) when sleeping"
+        let key = r"HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings\abfc2519-3608-4c2a-94ea-171b0ed546ab";
+        let forbidden = policy(key, if battery { "DCSettingIndex" } else { "ACSettingIndex" }) == Some(0);
+        if forbidden || !enable_suspend_right().unwrap_or(false) {
+            return Err("O administrador deste computador não permite suspender.".into());
+        }
+        Ok(())
+    }
+
+    fn suspend(&self) -> Result<()> {
+        unsafe {
+            if modern_standby() {
+                let screen_off = LPARAM(2);
+                return PostMessageW(Some(HWND_BROADCAST), WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), screen_off)
+                    .map_err(fail);
+            }
+            if SetSuspendState(false, false, false) {
+                Ok(())
+            } else {
+                Err(fail(windows::core::Error::from_win32()))
+            }
+        }
+    }
+}
+
+enum SoundEvent {
+    Opened,
+    Ended,
+    Failed,
 }
 
 fn virtual_key(key: Key) -> Result<u16> {
@@ -790,6 +955,12 @@ mod tests {
     fn camera_paths_name_pnp_instances() {
         let path = r"\\?\usb#vid_046d&pid_082d&mi_00#6&1a2b&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global";
         assert_eq!(camera::instance_id(path), r"USB\VID_046D&PID_082D&MI_00\6&1A2B&0&0000");
+    }
+
+    #[test]
+    fn reads_numbers_from_the_registry_tool() {
+        assert_eq!(registry_number("\r\nHKEY_CURRENT_USER\\X\r\n    Name    REG_DWORD    0x1f\r\n\r\n"), Some(31));
+        assert_eq!(registry_number("    Name    REG_SZ    text"), None);
     }
 
     #[test]

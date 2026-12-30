@@ -132,6 +132,7 @@ fn run(open: bool) -> Result<()> {
     let bind = std::env::var("CONTROL_DESK_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let dir = files::data_dir();
     let auth = Arc::new(Auth::open(&dir)?);
+    let deck = Arc::new(control_desk_agent::deck::Deck::open(&dir));
     logging::init(dir.join("agent-native.log"));
     if !take_over(port) {
         if open {
@@ -154,7 +155,7 @@ fn run(open: bool) -> Result<()> {
             if open {
                 open_settings(port);
             }
-            server::serve(server::Context::new(agent, auth, port), listener).await
+            server::serve(server::Context::new(agent, auth, deck, port), listener).await
         })
     });
     // macOS only refreshes NSWorkspace, and reports clicks on the app's icon, on the main thread.

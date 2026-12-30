@@ -111,6 +111,23 @@ pub struct HotkeyRequest {
     pub keys: String,
 }
 
+/// One step of a deck key. `kind` says how `value` is read; see `Agent::run_deck`.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DeckAction {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
+    /// Project or document for `open`; scene, source or input for `obs`.
+    pub extra: String,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DeckRunRequest {
+    pub actions: Vec<DeckAction>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Audio {
@@ -118,6 +135,30 @@ pub struct Audio {
     pub volume_muted: bool,
     pub mic_muted: bool,
     pub mic_level: i32,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Obs {
+    /// In the order of the OBS screen.
+    pub scenes: Vec<String>,
+    /// The scene on air.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// Left out of live updates: only the key editor needs them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<String>>,
+    pub inputs: Vec<ObsInput>,
+    pub recording: bool,
+    pub recording_paused: bool,
+    pub streaming: bool,
+    pub virtual_camera: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ObsInput {
+    pub name: String,
+    pub muted: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -186,9 +227,13 @@ pub struct WsServer {
     pub apps: Vec<App>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<Audio>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub obs: Option<Obs>,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessibility_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deck_revision: Option<u64>,
 }

@@ -1,7 +1,7 @@
 //! macOS: NSWorkspace for applications, Accessibility for windows, CoreAudio for sound.
 #![allow(unused_unsafe)]
-use super::{AudioAction, Platform, CAMERA_MODES};
-use crate::keys::{Combo, Key, Modifier};
+use super::{AudioAction, Platform, CAMERA_MODES, SUSPEND_BLOCKED, SUSPEND_UNSUPPORTED};
+use crate::keys::{self, Combo, Key, Modifier, Piece};
 use crate::model::*;
 use crate::{process, Result};
 use core_foundation::array::{CFArray, CFArrayRef};
@@ -14,14 +14,14 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBitmapImageFileType, NSBitmapImageRep,
-    NSDeviceRGBColorSpace, NSEventMask, NSGraphicsContext, NSRunningApplication, NSWorkspace,
+    NSDeviceRGBColorSpace, NSEventMask, NSGraphicsContext, NSRunningApplication, NSSound, NSWorkspace,
 };
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
-use std::ffi::c_void;
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type AXUIElementRef = *const c_void;
 type CGEventRef = *mut c_void;
@@ -50,7 +50,19 @@ extern "C" {
     fn CGDisplayBounds(display: u32) -> Rect;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
+    fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);
     fn CGEventPost(tap: u32, event: CGEventRef);
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOPMSleepEnabled() -> c_int;
+}
+
+extern "C" {
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
 static OPEN: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
@@ -220,6 +232,50 @@ fn find_window(app: &App) -> Result<Element> {
         .into_iter()
         .find(|w| w.window_id().map(|v| v.to_string()).as_deref() == id && id.is_some())
         .ok_or("A janela não está mais disponível. Atualize a lista.".into())
+}
+
+const PMSET: &str = "/usr/bin/pmset";
+
+/// What Control+Command+Q calls. It is private, so it is looked up instead of linked.
+fn lock_function() -> Option<extern "C" fn() -> c_int> {
+    const LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/login.framework/login";
+    unsafe {
+        let library = dlopen(LIBRARY.as_ptr(), 1); // RTLD_LAZY
+        if library.is_null() {
+            return None;
+        }
+        let function = dlsym(library, c"SACLockScreenImmediate".as_ptr());
+        (!function.is_null()).then(|| std::mem::transmute::<*mut c_void, extern "C" fn() -> c_int>(function))
+    }
+}
+
+fn screen_locked() -> bool {
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return false;
+    }
+    let session: CFDictionary<CFString, CFType> = unsafe { TCFType::wrap_under_create_rule(session) };
+    let locked = session.find(CFString::new("CGSSessionScreenIsLocked"));
+    locked.and_then(|v| v.downcast::<CFBoolean>()).is_some_and(bool::from)
+}
+
+fn wait_for_lock() -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !screen_locked() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// Finds `name 1` in what `pmset` prints.
+fn pmset_flag(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some(name) && words.next() == Some("1")
+    })
 }
 
 impl Mac {
@@ -448,19 +504,36 @@ impl Platform for Mac {
                 _ => 0,
             };
         let code = key_code(combo.key).ok_or("Tecla não disponível no Mac")?;
-        for down in [true, false] {
-            unsafe {
-                let event = CGEventCreateKeyboardEvent(null(), code, down);
-                if event.is_null() {
-                    return Err("O macOS recusou o atalho".into());
-                }
-                CGEventSetFlags(event, flags);
-                CGEventPost(0, event);
-                CFRelease(event);
-            }
-            std::thread::sleep(Duration::from_millis(12));
+        press(code, flags, &[])
+    }
+
+    fn type_text(&self, text: &str) -> Result<()> {
+        if !Self::trusted(false) {
+            return Err("Permita o Control Desk em Acessibilidade para digitar textos".into());
         }
-        Ok(())
+        // One event carries at most 20 UTF-16 units.
+        keys::pieces(text, 20).iter().try_for_each(|piece| match piece {
+            Piece::Key(key) => press(key_code(*key).unwrap_or_default(), 0, &[]),
+            Piece::Text(units) => press(0, 0, units),
+        })
+    }
+
+    /// NSSound plays inside this process, so nothing is left behind when it ends.
+    fn play_sound(&self, path: &Path, started: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<()> {
+        autoreleasepool(|_| {
+            let name = NSString::from_str(&path.to_string_lossy());
+            let sound = NSSound::initWithContentsOfFile_byReference(NSSound::alloc(), &name, true);
+            let sound = sound.filter(|s| s.play()).ok_or("O Mac não conseguiu tocar este arquivo")?;
+            started();
+            let begin = Instant::now();
+            let limit = Duration::try_from_secs_f64(sound.duration()).unwrap_or(Duration::MAX);
+            let limit = limit.saturating_add(Duration::from_secs(1));
+            while !stopped() && sound.isPlaying() && begin.elapsed() < limit {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            sound.stop();
+            Ok(())
+        })
     }
 
     fn audio_devices(&self) -> Result<Vec<Device>> {
@@ -481,6 +554,39 @@ impl Platform for Mac {
         let helper = camera_helper().ok_or("Módulo de câmera ausente nesta instalação")?;
         let id = device.id.strip_prefix("macos.camera:").ok_or("Câmera inválida")?;
         process::run(&helper.to_string_lossy(), &["execute", id, action], Duration::from_secs(90)).map(|_| ())
+    }
+
+    fn lock(&self) -> Result<()> {
+        if screen_locked() {
+            return Ok(());
+        }
+        if let Some(lock) = lock_function() {
+            lock();
+            if wait_for_lock() {
+                return Ok(());
+            }
+        }
+        let shortcut = Combo { modifiers: vec![Modifier::Ctrl, Modifier::Meta], key: Key::Char('q') };
+        if self.send_keys(&shortcut).is_ok() && wait_for_lock() {
+            return Ok(());
+        }
+        Err("O Mac não confirmou o bloqueio da tela. Bloqueie pelo menu Apple.".into())
+    }
+
+    /// Only what also stops the Apple menu counts: macOS holds idle assertions whenever the screen is on.
+    fn check_suspend(&self) -> Result<()> {
+        let read = |args: &[&str]| process::run(PMSET, args, Duration::from_secs(3));
+        if unsafe { IOPMSleepEnabled() } == 0 || pmset_flag(&read(&["-g"])?, "SleepDisabled") {
+            return Err(SUSPEND_UNSUPPORTED.into());
+        }
+        if pmset_flag(&read(&["-g", "assertions"])?, "PreventSystemSleep") {
+            return Err(SUSPEND_BLOCKED.into());
+        }
+        Ok(())
+    }
+
+    fn suspend(&self) -> Result<()> {
+        process::run(PMSET, &["sleepnow"], Duration::from_secs(10)).map(|_| ())
     }
 }
 
@@ -565,6 +671,26 @@ fn parse_cameras(raw: &str) -> Result<Vec<Device>> {
             })
         })
         .collect())
+}
+
+/// Presses and releases a key. `text`, when present, replaces what the key would type.
+fn press(code: u16, flags: u64, text: &[u16]) -> Result<()> {
+    for down in [true, false] {
+        unsafe {
+            let event = CGEventCreateKeyboardEvent(null(), code, down);
+            if event.is_null() {
+                return Err("O macOS recusou o envio de teclas".into());
+            }
+            CGEventSetFlags(event, flags);
+            if !text.is_empty() {
+                CGEventKeyboardSetUnicodeString(event, text.len(), text.as_ptr());
+            }
+            CGEventPost(0, event);
+            CFRelease(event);
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    Ok(())
 }
 
 /// Volume and playback keys travel as system-defined events, not key codes.
@@ -820,6 +946,15 @@ mod tests {
         let screens = [Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, Rect { x: 100.0, y: 0.0, w: 100.0, h: 100.0 }];
         assert_eq!(monitor_of(Rect { x: 80.0, y: 0.0, w: 60.0, h: 50.0 }, &screens), 2);
         assert_eq!(monitor_of(Rect { x: 900.0, y: 0.0, w: 60.0, h: 50.0 }, &screens), 1);
+    }
+
+    #[test]
+    fn finds_what_locks_and_what_blocks_sleep() {
+        assert!(lock_function().is_some());
+        let text = " SleepDisabled\t\t1\n   PreventSystemSleep             0\n   PreventUserIdleSystemSleep     1\n";
+        assert!(pmset_flag(text, "SleepDisabled"));
+        assert!(!pmset_flag(text, "PreventSystemSleep"));
+        assert!(!pmset_flag(" sleep   1 (sleep prevented by powerd)", "SleepDisabled"));
     }
 
     #[test]

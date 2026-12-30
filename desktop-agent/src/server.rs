@@ -1,5 +1,6 @@
 use crate::agent::Agent;
 use crate::auth::{Auth, PairError};
+use crate::deck::{Deck, SaveError};
 use crate::logging::log;
 use crate::model::*;
 use crate::{files, update, Result, VERSION};
@@ -21,20 +22,26 @@ use tokio::sync::broadcast;
 
 const SETTINGS_PAGE: &str = include_str!("../assets/settings.html");
 const MAX_BODY: usize = 256 * 1024;
+/// Every profile travels together and keys carry their own pictures.
+const MAX_DECK: usize = 16 * 1024 * 1024;
 /// Portable features a phone may offer for this computer.
-const FEATURES: [&str; 8] = ["apps", "windows", "pinned", "files", "browser", "audio", "devices", "hotkeys"];
+const FEATURES: [&str; 13] = [
+    "apps", "windows", "pinned", "files", "browser", "audio", "devices", "hotkeys", "deck", "text", "sounds", "obs",
+    "system",
+];
 
 #[derive(Clone)]
 pub struct Context {
     pub agent: Arc<Agent>,
     pub auth: Arc<Auth>,
+    pub deck: Arc<Deck>,
     pub port: u16,
     revoked: broadcast::Sender<()>,
 }
 
 impl Context {
-    pub fn new(agent: Arc<Agent>, auth: Arc<Auth>, port: u16) -> Self {
-        Context { agent, auth, port, revoked: broadcast::channel(4).0 }
+    pub fn new(agent: Arc<Agent>, auth: Arc<Auth>, deck: Arc<Deck>, port: u16) -> Self {
+        Context { agent, auth, deck, port, revoked: broadcast::channel(4).0 }
     }
 }
 
@@ -100,6 +107,9 @@ pub fn router(context: Context) -> Router {
         .route("/system/volume", post(volume))
         .route("/system/mic", post(mic))
         .route("/input/hotkey", post(hotkey))
+        .route("/deck", get(deck).put(save_deck).layer(DefaultBodyLimit::max(MAX_DECK)))
+        .route("/deck/run", post(run_deck))
+        .route("/obs", get(obs))
         .layer(from_fn_with_state(context.clone(), paired_only));
     Router::new()
         .route("/health", get(health))
@@ -294,10 +304,17 @@ async fn running(State(c): State<Context>, Query(query): Query<HashMap<String, S
     ok(json!({ "apps": apps }))
 }
 
-async fn browse(State(_): State<Context>, raw: Bytes) -> Reply {
-    let request: Value = body(&raw)?;
-    let path = request["path"].as_str().map(String::from);
-    ok(blocking(move || files::browse(&files::home(), path.as_deref())).await?)
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct BrowseRequest {
+    path: Option<String>,
+    extensions: Option<Vec<String>>,
+}
+
+async fn browse(State(c): State<Context>, raw: Bytes) -> Reply {
+    let request: BrowseRequest = body(&raw)?;
+    let extensions = request.extensions.unwrap_or_default();
+    ok(blocking(move || files::browse(c.agent.home(), request.path.as_deref(), &extensions)).await?)
 }
 
 /// Runs a command and answers with the state that follows it.
@@ -358,6 +375,33 @@ async fn hotkey(State(c): State<Context>, raw: Bytes) -> Reply {
     acknowledge(c, move |a| a.hotkey(&request)).await
 }
 
+async fn deck(State(c): State<Context>) -> Reply {
+    ok(c.deck.get())
+}
+
+async fn save_deck(State(c): State<Context>, raw: Bytes) -> Reply {
+    let mut request: Value = body(&raw)?;
+    let revision = request["revision"].as_u64().ok_or("Pedido inválido".to_string())?;
+    let profiles = request["profiles"].take();
+    let saved = blocking(move || Ok(c.deck.save(revision, profiles))).await?;
+    saved.map(axum::Json).map_err(|error| match error {
+        SaveError::Conflict => {
+            Failure(StatusCode::CONFLICT, "O deck foi alterado em outro aparelho. Confira e tente de novo.".into())
+        }
+        SaveError::Failed(message) => message.into(),
+    })
+}
+
+async fn run_deck(State(c): State<Context>, raw: Bytes) -> Reply {
+    let request: DeckRunRequest = body(&raw)?;
+    blocking(move || c.agent.run_deck(&request.actions)).await?;
+    ok(json!({ "ok": true }))
+}
+
+async fn obs(State(c): State<Context>) -> Reply {
+    ok(blocking(move || c.agent.obs.snapshot()).await?)
+}
+
 // ---- websocket ----
 
 async fn websocket(
@@ -392,6 +436,9 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
     }
     let mut apps = c.agent.apps.subscribe();
     let mut audio = c.agent.audio.subscribe();
+    let mut deck = c.deck.changed.subscribe();
+    let mut obs = c.agent.obs.state.subscribe();
+    c.agent.obs.nudge();
     let agent = c.agent.clone();
     let first = blocking(move || {
         Ok((agent.running(false).unwrap_or_default(), agent.audio().ok(), agent.platform().window_access()))
@@ -403,6 +450,13 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
     }
     if sound.is_some() {
         let message = WsServer { kind: "audio", audio: sound, ok: true, ..Default::default() };
+        if socket.send(encode(&message)).await.is_err() {
+            return;
+        }
+    }
+    let known = obs.borrow_and_update().clone();
+    if known.is_some() {
+        let message = WsServer { kind: "obs", obs: known, ok: true, ..Default::default() };
         if socket.send(encode(&message)).await.is_err() {
             return;
         }
@@ -421,6 +475,16 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
                 if changed.is_err() { return }
                 let sound = audio.borrow_and_update().clone();
                 Some(encode(&WsServer { kind: "audio", audio: sound, ok: true, ..Default::default() }))
+            }
+            changed = obs.changed() => {
+                if changed.is_err() { return }
+                let state = obs.borrow_and_update().clone();
+                Some(encode(&WsServer { kind: "obs", obs: state, ok: true, ..Default::default() }))
+            }
+            changed = deck.changed() => {
+                if changed.is_err() { return }
+                let revision = Some(*deck.borrow_and_update());
+                Some(encode(&WsServer { kind: "deck", ok: true, deck_revision: revision, ..Default::default() }))
             }
             _ = revoked.recv() => {
                 if !c.auth.is_valid(&token) { return reject(socket, "Pairing revoked").await }

@@ -1,17 +1,22 @@
 //! The phone's contract, exercised over real sockets with a simulated computer.
 use control_desk_agent::agent::Agent;
 use control_desk_agent::auth::Auth;
+use control_desk_agent::deck::Deck;
 use control_desk_agent::keys::Combo;
 use control_desk_agent::model::*;
 use control_desk_agent::platform::{AudioAction, Platform};
 use control_desk_agent::{server, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "server/obs.rs"]
+mod obs;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -19,6 +24,8 @@ struct Fake {
     log: Log,
     windows: Mutex<Vec<App>>,
     audio: Mutex<Vec<Device>>,
+    /// Why the simulated computer cannot suspend.
+    awake: Arc<Mutex<Option<String>>>,
 }
 
 fn window(app: &str, pid: i32, id: &str, title: &str, active: bool) -> App {
@@ -108,6 +115,21 @@ impl Platform for Fake {
     fn send_keys(&self, combo: &Combo) -> Result<()> {
         self.note(format!("keys {:?}", combo.key))
     }
+    fn type_text(&self, text: &str) -> Result<()> {
+        self.note(format!("text {text:?}"))
+    }
+    fn play_sound(&self, path: &Path, started: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<()> {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name == "broken.wav" {
+            return Err("não toca".into());
+        }
+        self.note(format!("play {name}"))?;
+        started();
+        while !stopped() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.note(format!("stop {name}"))
+    }
     fn audio_devices(&self) -> Result<Vec<Device>> {
         Ok(self.audio.lock().unwrap().clone())
     }
@@ -127,12 +149,23 @@ impl Platform for Fake {
     fn camera_action(&self, _: &Device, _: &str, _: Option<bool>) -> Result<()> {
         Ok(())
     }
+    fn lock(&self) -> Result<()> {
+        self.note("lock".into())
+    }
+    fn check_suspend(&self) -> Result<()> {
+        self.awake.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+    fn suspend(&self) -> Result<()> {
+        self.note("suspend".into())
+    }
 }
 
 struct Setup {
     port: u16,
     log: Log,
     auth: Arc<Auth>,
+    dir: PathBuf,
+    awake: Arc<Mutex<Option<String>>>,
 }
 
 async fn start() -> Setup {
@@ -142,7 +175,9 @@ async fn start() -> Setup {
     let _ = std::fs::remove_dir_all(&dir);
     let auth = Arc::new(Auth::open(&dir).unwrap());
     let log = Log::default();
+    let awake = Arc::default();
     let fake = Fake {
+        awake: Arc::clone(&awake),
         log: log.clone(),
         windows: Mutex::new(vec![
             window("Code", 10, "a", "one", true),
@@ -155,12 +190,14 @@ async fn start() -> Setup {
             device("in", AUDIO_INPUT, &["SET_LEVEL"]),
         ]),
     };
-    let agent = Agent::new(Box::new(fake));
+    std::fs::create_dir(dir.join("home")).unwrap();
+    let agent = Agent::with_home(Box::new(fake), dir.join("home"));
     agent.start_watching();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    tokio::spawn(server::serve(server::Context::new(agent, auth.clone(), port), listener));
-    Setup { port, log, auth }
+    let deck = Arc::new(Deck::open(&dir));
+    tokio::spawn(server::serve(server::Context::new(agent, auth.clone(), deck, port), listener));
+    Setup { port, log, auth, dir, awake }
 }
 
 impl Setup {
@@ -231,6 +268,10 @@ async fn every_phone_route_needs_a_token() {
         ("POST", "/system/volume"),
         ("POST", "/system/mic"),
         ("POST", "/input/hotkey"),
+        ("GET", "/deck"),
+        ("PUT", "/deck"),
+        ("POST", "/deck/run"),
+        ("GET", "/obs"),
     ] {
         assert_eq!(s.raw(method, path, "Host: x\r\n", "{}").await.0, 401, "{path}");
     }
@@ -377,4 +418,216 @@ async fn websocket_snapshot_commands_updates_and_revocation() {
     while next(&mut ws).await.is_some() {}
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
     assert_eq!(next(&mut ws).await.unwrap()["message"], "Unauthorized");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deck_is_shared_between_phones() {
+    let s = start().await;
+    let (one, two) = (s.pair().await, s.pair().await);
+    let url = format!("ws://127.0.0.1:{}/ws?token={two}", s.port);
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+    let picture = "A".repeat(600_000); // larger than any other request may be
+    let profiles = json!([{"id":"p","name":"Geral","pages":[{"id":"1","image":picture}]}]);
+    let save = json!({"revision":0,"profiles":profiles});
+    let (status, saved) = s.call(&one, "PUT", "/deck", save.clone()).await;
+    assert_eq!((status, &saved["revision"]), (200, &json!(1)));
+    assert_eq!(s.call(&two, "GET", "/deck", json!({})).await.1["profiles"], profiles);
+    assert_eq!(s.call(&two, "PUT", "/deck", save).await.0, 409, "an old copy cannot replace a newer one");
+
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+        let Message::Text(text) = message else { continue };
+        let message: Value = serde_json::from_str(&text).unwrap();
+        if message["type"] == "deck" {
+            assert_eq!(message["deckRevision"], 1);
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deck_key_runs_its_steps_in_order() {
+    let s = start().await;
+    let token = s.pair().await;
+    let run = |actions: Value| s.call(&token, "POST", "/deck/run", json!({ "actions": actions }));
+    let steps = json!([
+        {"type":"open","value":"/apps/Mail"}, {"type":"delay","value":"20"}, {"type":"keys","value":"primary+n"},
+        {"type":"website","value":"https://example.com"}, {"type":"volume","value":"+5"}, {"type":"volume","value":"mute"},
+        {"type":"close","value":"/apps/Code"}
+    ]);
+    assert_eq!(run(steps).await.0, 200);
+    let log = s.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            "open /apps/Mail None",
+            "keys Char('n')",
+            "url https://example.com None",
+            "out Level(55)",
+            "out Muted(true)",
+            "quit Code"
+        ]
+    );
+    let first = json!({"type":"open","value":"/apps/Mail"});
+    for last in [
+        json!({"type":"keys","value":"primary+nope"}),
+        json!({"type":"volume","value":"loud"}),
+        json!({"type":"website","value":""}),
+        json!({"type":"delay","value":"30001"}),
+        json!({"type":"delay","value":u64::MAX.to_string()}),
+        json!({"type":"future","value":"x"}),
+    ] {
+        assert_eq!(run(json!([first, last])).await.0, 500, "{last}");
+    }
+    let wrapping = json!({"type":"delay","value":u64::MAX.to_string()});
+    let one = json!({"type":"delay","value":"1"});
+    assert_eq!(run(json!([first, wrapping, one])).await.0, 500, "the sum must not wrap");
+    assert_eq!(s.log.lock().unwrap().len(), log.len(), "an invalid key does nothing");
+
+    // A shortcut whose path differs from the window's is found by the name in `extra`.
+    let close = |extra: &str| run(json!([{"type":"close","value":"C:\\Links\\Chrome.lnk","extra":extra}]));
+    for missing in ["", "  ", "Chrome", "Knowledge Base"] {
+        assert_eq!(close(missing).await.0, 200, "closing a closed application is harmless: {missing:?}");
+    }
+    assert_eq!(s.log.lock().unwrap().len(), log.len(), "only an exact name closes");
+    assert_eq!(close("google chrome").await.0, 200);
+    assert_eq!(s.last(), "quit Google Chrome");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deck_text_is_typed_as_written() {
+    let s = start().await;
+    let token = s.pair().await;
+    let features = s.local("GET", "/health").await.1["features"].clone();
+    assert!(["text", "sounds"].iter().all(|f| features.as_array().unwrap().contains(&json!(f))), "{features}");
+    let run = |actions: Value| s.call(&token, "POST", "/deck/run", json!({ "actions": actions }));
+    let text = |value: &str| json!({"type":"text","value":value});
+    let steps = json!([text("  ação 😀\r\n\tfim\n "), {"type":"keys","value":"primary+s"}, text(&"é".repeat(2000))]);
+    assert_eq!(run(steps).await.0, 200);
+    let log = s.log.lock().unwrap().clone();
+    assert_eq!(log[..2], ["text \"  ação 😀\\n\\tfim\\n \"", "keys Char('s')"]);
+    assert_eq!(log[2].chars().count(), 2000 + "text \"\"".len());
+    for bad in ["", "a\rb", "\u{1b}[31m", "\0", &"é".repeat(2001)] {
+        assert_eq!(run(json!([text("ok"), text(bad)])).await.0, 500, "{bad:?}");
+    }
+    assert_eq!(s.log.lock().unwrap().len(), log.len(), "an invalid key does nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deck_locks_and_suspends_after_answering() {
+    let s = start().await;
+    let token = s.pair().await;
+    let features = s.local("GET", "/health").await.1["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("system")));
+    let run = |actions: Value| s.call(&token, "POST", "/deck/run", json!({ "actions": actions }));
+    let system = |value: &str| json!({"type":"system","value":value});
+    let mail = json!({"type":"open","value":"/apps/Mail"});
+    let log = || s.log.lock().unwrap().clone();
+
+    for (steps, reason) in [
+        (json!([mail, system("sleep"), mail]), "última ação"),
+        (json!([mail, system("hibernate")]), "Ação do sistema desconhecida"),
+        (json!([mail, system("")]), "Ação do sistema desconhecida"),
+    ] {
+        let (status, reply) = run(steps).await;
+        assert_eq!(status, 500);
+        assert!(reply["message"].as_str().unwrap().contains(reason), "{reply}");
+    }
+    *s.awake.lock().unwrap() = Some("sem suspensão".into());
+    let (status, reply) = run(json!([mail, system("sleep")])).await;
+    assert_eq!((status, reply["message"].as_str()), (500, Some("sem suspensão")));
+    assert!(log().is_empty(), "a key that cannot suspend does nothing");
+    *s.awake.lock().unwrap() = None;
+
+    assert_eq!(run(json!([system("lock"), mail])).await.0, 200);
+    assert_eq!(log(), ["lock", "open /apps/Mail None"]);
+    assert_eq!(run(json!([system("lock"), system("sleep")])).await.0, 200);
+    assert_eq!(run(json!([system("sleep")])).await.0, 200, "a second tap is harmless");
+    assert_eq!(log().last().unwrap(), "lock", "the answer comes before the computer sleeps");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(log()[2..], ["lock", "suspend"], "two taps suspend once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deck_sounds_toggle_overlap_and_stay_inside_home() {
+    let s = start().await;
+    let token = s.pair().await;
+    let home = s.dir.join("home");
+    for n in 0..9 {
+        std::fs::write(home.join(format!("{n}.wav")), "").unwrap();
+    }
+    for file in ["home/a.MP3", "home/broken.wav", "home/notes.txt", "out.wav"] {
+        std::fs::write(s.dir.join(file), "").unwrap();
+    }
+    let run = |actions: Value| s.call(&token, "POST", "/deck/run", json!({ "actions": actions }));
+    let sound = |name: &str| json!({"type":"sound","value":home.join(name)});
+    let stop = json!({"type":"stop_sounds"});
+    let wait = |count: usize| {
+        let log = s.log.clone();
+        async move {
+            for _ in 0..400 {
+                if log.lock().unwrap().len() >= count {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let mut found = log.lock().unwrap().clone();
+            assert_eq!(found.len(), count, "{found:?}");
+            found.sort();
+            found
+        }
+    };
+
+    assert_eq!(run(json!([stop])).await.0, 200, "nothing to stop is not an error");
+    assert_eq!(run(json!([sound("a.MP3")])).await.0, 200);
+    assert_eq!(run(json!([sound("0.wav")])).await.0, 200, "different files overlap");
+    assert_eq!(*s.log.lock().unwrap(), ["play a.MP3", "play 0.wav"]);
+    assert_eq!(run(json!([sound("a.MP3")])).await.0, 200, "the same file stops");
+    assert_eq!(wait(3).await[2], "stop a.MP3");
+    assert_eq!(run(json!([sound("a.MP3"), stop])).await.0, 200);
+    wait(6).await;
+
+    let (status, reply) = run(json!([sound("broken.wav")])).await;
+    assert_eq!(status, 500);
+    assert!(reply.to_string().contains("não toca"), "{reply}");
+
+    #[allow(unused_mut)]
+    let mut refused = vec!["notes.txt", "missing.wav", "../out.wav"];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(s.dir.join("out.wav"), home.join("escape.wav")).unwrap();
+        refused.push("escape.wav");
+    }
+    for bad in refused {
+        assert_eq!(run(json!([sound("1.wav"), sound(bad)])).await.0, 500, "{bad}");
+    }
+    assert_eq!(s.log.lock().unwrap().len(), 6, "an invalid key does nothing");
+
+    let eight: Vec<Value> = (0..8).map(|n| sound(&format!("{n}.wav"))).collect();
+    assert_eq!(run(json!(eight)).await.0, 200);
+    assert_eq!(run(json!([sound("8.wav")])).await.0, 500, "too many at once");
+    assert_eq!(run(json!([stop, sound("8.wav"), stop])).await.0, 200);
+    wait(6 + 16 + 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browsing_filters_by_extension_and_lists_a_file_once() {
+    let s = start().await;
+    let token = s.pair().await;
+    let home = s.dir.join("home");
+    std::fs::create_dir(home.join("Music")).unwrap();
+    for file in ["b.mp3", "c.WAV", "notes.txt"] {
+        std::fs::write(home.join(file), "").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(home.join("b.mp3"), home.join("a.mp3")).unwrap();
+    let names = |body: Value| async {
+        let (status, reply) = s.call(&token, "POST", "/files/browse", body).await;
+        assert_eq!(status, 200, "{reply}");
+        let entries = reply["entries"].as_array().unwrap().clone();
+        entries.iter().map(|e| e["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(json!({"extensions":["mp3","wav"]})).await, ["Music", "b.mp3", "c.WAV"]);
+    assert_eq!(names(json!({"path":null})).await, ["Music", "b.mp3", "c.WAV", "notes.txt"]);
 }

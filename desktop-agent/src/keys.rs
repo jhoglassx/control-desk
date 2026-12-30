@@ -102,9 +102,65 @@ pub fn parse(text: &str) -> Result<Combo> {
     Ok(Combo { modifiers, key })
 }
 
+const MAX_TEXT: usize = 2000;
+
+/// Checks text to be typed. Line breaks become `\n`; the only other control character left is `\t`.
+pub fn text(value: &str) -> Result<String> {
+    let text = value.replace("\r\n", "\n");
+    if !(1..=MAX_TEXT).contains(&text.chars().count()) {
+        return Err(format!("O texto deve ter de 1 a {MAX_TEXT} caracteres"));
+    }
+    if text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err("O texto tem caracteres que não podem ser digitados".into());
+    }
+    Ok(text)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Piece {
+    Key(Key),
+    /// UTF-16, never ending in the middle of a character.
+    Text(Vec<u16>),
+}
+
+/// Splits text into Enter and Tab keys and runs of at most `max` UTF-16 units.
+pub fn pieces(text: &str, max: usize) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for c in text.chars() {
+        match (c, pieces.last_mut()) {
+            ('\n', _) => pieces.push(Piece::Key(Key::Enter)),
+            ('\t', _) => pieces.push(Piece::Key(Key::Tab)),
+            (_, Some(Piece::Text(run))) if run.len() + c.len_utf16() <= max => {
+                run.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+            }
+            _ => pieces.push(Piece::Text(c.encode_utf16(&mut [0; 2]).to_vec())),
+        }
+    }
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_keeps_spaces_and_has_limits() {
+        assert_eq!(text("  ação 😀\r\n\tfim ").unwrap(), "  ação 😀\n\tfim ");
+        assert!(text(&"😀".repeat(2000)).is_ok());
+        assert!(text(&"\r\n".repeat(2000)).is_ok(), "a line break counts once");
+        for bad in ["", "a\rb", "\u{1b}[A", "\0", "\u{7f}", "\u{85}", &"é".repeat(2001)] {
+            assert!(text(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pieces_never_split_a_character() {
+        let run = |text: &str| Piece::Text(text.encode_utf16().collect());
+        let a = "a".repeat(19);
+        assert_eq!(pieces(&format!("{a}😀b"), 20), [run(&a), run("😀b")]);
+        assert_eq!(pieces(&format!("{a}bc"), 20), [run(&format!("{a}b")), run("c")]);
+        assert_eq!(pieces("é\n\tb", 20), [run("é"), Piece::Key(Key::Enter), Piece::Key(Key::Tab), run("b")]);
+    }
 
     #[test]
     fn primary_follows_the_platform() {

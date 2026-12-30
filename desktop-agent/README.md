@@ -10,24 +10,61 @@ Agente do Control Desk para macOS, Windows e Linux/Ubuntu, com as mesmas funçõ
 |---|---|---|---|
 | Pareamento, HTTP e WebSocket | ✅ | 🔨 | 🔨 |
 | Apps abertos, fixados e instalados, com ícones | ✅ | 🔨 | 🔨 |
-| Listar, focar e fechar janelas | 🔨 | 🔨 | 🔨 X11 e GNOME/Wayland |
+| Listar, focar e fechar janelas | 🔨 | ✅ no CI | ✅ no CI no X11, 🔨 GNOME/Wayland |
 | Abrir app, projeto ou endereço | 🔨 | 🔨 | 🔨 |
 | Volume, microfone e dispositivo padrão | ✅ leitura e volume, 🔨 restante | 🔨 | 🔨 |
 | Atalhos de teclado e teclas de mídia | 🔨 | 🔨 | 🔨 |
+| Deck: perfis guardados e teclas com várias ações | 🔨 | 🔨 | 🔨 |
+| Digitar texto | 🔨 | 🔨 | 🔨 |
+| Tocar sons (mp3 e wav) e parar | 🔨 | 🔨 | 🔨 |
+| OBS Studio (só testado com um OBS simulado) | 🔨 | 🔨 | 🔨 |
+| Bloquear a tela e suspender (nunca executados de verdade) | 🔨 | 🔨 | 🔨 |
 | Câmera: foco, exposição, balanço de branco | 🔨 | 🔨 | 🔨 com `v4l-utils` |
 | Câmera: ligar e desligar | ➖ | 🔨 com confirmação na tela | 🔨 se o driver permitir |
 | Iniciar com o computador | 🔨 | 🔨 | 🔨 |
 | Atualização com um clique | ✅ troca do app, 🔨 download de versão publicada | 🔨 | 🔨 |
 
-Os modos de câmera dependem do que cada câmera e driver oferecem. Os atalhos de teclado já existem no agente (`POST /input/hotkey` ou mensagem `hotkey`), mas o app ainda não tem o botão.
+Os modos de câmera dependem do que cada câmera e driver oferecem. Os atalhos de teclado são usados pelas teclas do deck (`POST /deck/run`) e também aceitos em `POST /input/hotkey` ou na mensagem `hotkey`.
 
-Os testes de `tests/live.rs` abrem, focam e fecham janelas reais. O workflow `desktop-agent` está preparado para executá-los no Windows, no X11 e no GNOME/Wayland.
+Os testes de `tests/live.rs` abrem, focam e fecham janelas reais. O workflow `desktop-agent` os executa no Windows, no X11 e no GNOME/Wayland. Nas execuções no GitHub, ainda sem o deck e suas ações, eles passaram no Windows e no X11; no GNOME/Wayland passaram uma vez e falharam outra, ao focar uma janela, e a correção escrita ainda não foi confirmada. Os testes do macOS também passaram, e os instaladores do Windows e do Ubuntu foram instalados e abertos lá (o do Windows também atualizou por cima de si mesmo). O código atual para Windows e Linux só foi conferido pelo compilador; no Mac passam os 24 testes de unidade e os 17 de integração (um teste, que precisa de uma imagem de disco, fica ignorado). O teste que digita texto em uma janela real ainda não rodou. No deck, os testes automáticos passam, e ele foi usado de verdade só com o agente no Mac.
+
+## Deck
+
+- `GET /deck` e `PUT /deck` guardam os perfis que os celulares compartilham, em `~/.control-desk/deck.json`. Cada gravação informa a `revision`; se outra chegou antes, a resposta é `409`. Os conectados recebem a mensagem `deck` pelo WebSocket.
+- `POST /deck/run` executa as ações em ordem: até 50, com no máximo 30 segundos de pausas. Todas são conferidas antes de começar.
+- `text` digita até 2.000 caracteres na janela em foco; nova linha é Enter. O texto fica guardado sem proteção em `deck.json`: não serve para senhas.
+- `sound` toca um mp3 ou wav que esteja na pasta do usuário; o mesmo arquivo de novo para, e até 8 tocam juntos. `stop_sounds` para todos. No Ubuntu, mp3 usa o `mpg123` (instalado pelo `.deb`) e wav o `paplay`.
+- `POST /files/browse` aceita `extensions` (opcional) para listar só esses arquivos, além das pastas.
+- O agente anuncia os recursos `deck`, `text`, `sounds`, `obs` e `system` em `/health`. Os perfis podem somar até 16 MiB.
+
+## Bloquear e suspender
+
+O passo `system` de `/deck/run` leva `lock` ou `sleep` em `value`. Nada é perguntado a quem está no computador.
+
+- `sleep` precisa ser o último passo. O agente responde ao celular e suspende 1 s depois; outro pedido em menos de 10 s é ignorado. Nunca hiberna. Uma falha depois da resposta só vai para o log.
+- A suspensão é recusada, com o motivo, quando o computador não a oferece ou o administrador não permite. No Mac e no Ubuntu também é recusada quando um aplicativo a está impedindo; no Windows isso não é conferido.
+- No Windows com Modern Standby, o agente só apaga a tela, o que inicia o modo de espera, sem essas conferências.
+- No Mac, o bloqueio usa uma função interna do sistema; se ela falhar, o agente tenta o atalho Control+Command+Q, que depende da Acessibilidade.
+- O celular não acorda o computador.
+- Nunca foram executados de verdade, em nenhum sistema.
+
+## OBS Studio
+
+Exige OBS 28 ou mais novo. No OBS: **Ferramentas → Configurações do servidor WebSocket → Ativar servidor WebSocket**. O agente lê porta e senha no arquivo de configuração do OBS do mesmo computador e conecta só a `127.0.0.1`. A senha nunca vai para o celular nem para o log, e o arquivo não é alterado.
+
+- O passo `obs` de `/deck/run` leva o comando em `value` (`scene`, `record`, `record_pause`, `stream`, `mute`, `source`, `virtual_camera`, `replay_save`) e o alvo (cena, áudio ou fonte) em `extra`.
+- `GET /obs` devolve cenas, fontes, áudios e estado. A mensagem `obs` do WebSocket avisa as mudanças.
+- O OBS precisa estar aberto. `source` vale para a cena no ar; fontes dentro de grupos não são suportadas. `replay_save` exige o buffer de replay iniciado.
+- `record` e `stream` dão certo quando o OBS aceita o pedido; uma falha posterior só aparece no estado.
+- Não são detectados o OBS em modo portátil no Windows nem porta e senha passadas por linha de comando.
+- O OBS pode mostrar uma notificação quando o agente conecta, se os alertas estiverem ligados na janela do servidor WebSocket.
+- Testado somente com um OBS simulado.
 
 ## Permissões
 
-- **macOS:** Acessibilidade, para janelas e atalhos.
-- **Windows:** nenhuma além da confirmação do instalador, que libera o firewall só para a rede local. Janelas de programas abertos como administrador só respondem se o agente também estiver como administrador.
-- **Ubuntu com Wayland (padrão):** o botão instala uma pequena extensão do GNOME e abre a saída da sessão; ela vale no próximo login. Em X11 nada é necessário. Outros ambientes em Wayland não são suportados para janelas.
+- **macOS:** Acessibilidade, para janelas, atalhos e digitar texto.
+- **Windows:** nenhuma além da confirmação do instalador, que libera o firewall só para a rede local. Janelas de programas abertos como administrador só respondem se o agente também estiver como administrador, e podem ignorar o texto digitado.
+- **Ubuntu com Wayland (padrão):** o botão instala uma pequena extensão do GNOME e abre a saída da sessão; ela vale no próximo login. Depois de atualizar o agente, saia da sessão e entre de novo uma vez para carregar a extensão nova. Alguns aplicativos aceitam só texto sem acentos e sem emojis, e o agente avisa. Em X11 nada é necessário. Outros ambientes em Wayland não são suportados para janelas.
 
 ## Uso
 

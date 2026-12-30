@@ -2,6 +2,7 @@
 use crate::keys::Combo;
 use crate::model::{App, Device};
 use crate::Result;
+use std::path::Path;
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
@@ -34,14 +35,29 @@ pub trait Platform: Send + Sync + 'static {
     /// `browser` is one of `chrome`, `safari`, `firefox` or `edge`; `url` is already validated.
     fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()>;
     fn send_keys(&self, combo: &Combo) -> Result<()>;
+    /// Types into the focused window whatever its keyboard layout. `text` comes from `keys::text`.
+    fn type_text(&self, text: &str) -> Result<()>;
+    /// Plays a file to its end or until `stopped`, on a thread of its own that this call occupies.
+    /// Calls `started` once it is playing. The sound must not outlive the agent.
+    fn play_sound(&self, path: &Path, started: &dyn Fn(), stopped: &dyn Fn() -> bool) -> Result<()>;
     fn audio_devices(&self) -> Result<Vec<Device>>;
     fn audio_action(&self, device: &Device, action: AudioAction) -> Result<()>;
     fn cameras(&self) -> Result<Vec<Device>>;
     fn camera_action(&self, device: &Device, action: &str, value: Option<bool>) -> Result<()>;
+    /// Succeeds once the lock screen has taken over, or was accepted where that cannot be known.
+    fn lock(&self) -> Result<()>;
+    /// Whether `suspend` can work right now, without asking the user for anything.
+    fn check_suspend(&self) -> Result<()>;
+    /// Normal sleep: never hibernation, and never past what `check_suspend` refuses.
+    fn suspend(&self) -> Result<()>;
     fn audio_interval(&self) -> Duration {
         Duration::from_millis(300)
     }
 }
+
+pub const SUSPEND_BLOCKED: &str =
+    "Um aplicativo está impedindo o computador de suspender. Feche-o ou espere ele terminar.";
+pub const SUSPEND_UNSUPPORTED: &str = "Este computador não oferece suspensão ou ela está desativada nele.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AudioAction {

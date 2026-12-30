@@ -5,6 +5,9 @@ const IFACE = `<node><interface name="com.controldesk.Shell">
 <method name="Focus"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
 <method name="Close"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
 <method name="Keys"><arg type="au" direction="in"/><arg type="b" direction="out"/></method>
+<method name="Input"><arg type="s" direction="out"/></method>
+<method name="Type"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
+<method name="Press"><arg type="au" direction="in"/><arg type="b" direction="out"/></method>
 </interface></node>`;
 
 class Bridge {
@@ -92,6 +95,35 @@ class Bridge {
         keyvals.forEach((key, i) => this._keyboard.notify_keyval(now + i, key, Clutter.KeyState.PRESSED));
         [...keyvals].reverse().forEach((key, i) =>
             this._keyboard.notify_keyval(now + 100 + i, key, Clutter.KeyState.RELEASED));
+        return true;
+    }
+
+    // How the focused window can receive text: `text` through Type, `x11` through Press after its
+    // key codes were mapped in Xwayland, and `keys` only through Keys. While the overview moves, the
+    // shell keeps the keyboard: `busy`.
+    Input() {
+        if (Main.overview.animationInProgress)
+            return 'busy';
+        if (Main.inputMethod.currentFocus)
+            return 'text';
+        const window = global.display.focus_window;
+        return window && window.get_client_type() === Meta.WindowClientType.X11 ? 'x11' : 'keys';
+    }
+
+    Type(text) {
+        if (!Main.inputMethod.currentFocus)
+            return false;
+        Main.inputMethod.commit(text);
+        return true;
+    }
+
+    // Kernel key codes, which the layout does not need to know.
+    Press(codes) {
+        const now = GLib.get_monotonic_time();
+        for (const code of codes) {
+            this._keyboard.notify_key(now, code, Clutter.KeyState.PRESSED);
+            this._keyboard.notify_key(now, code, Clutter.KeyState.RELEASED);
+        }
         return true;
     }
 }
