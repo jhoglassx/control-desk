@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material3.AlertDialog
@@ -56,6 +58,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -81,6 +84,8 @@ import androidx.compose.ui.unit.sp
 import com.controldesk.app.panel.PanelBackHandler
 import com.controldesk.app.theme.DeskColors
 import com.controldesk.app.util.rememberBase64Image
+import com.controldesk.app.util.rememberTextFilePicker
+import com.controldesk.app.util.rememberTextFileSaver
 import com.controldesk.app.viewmodel.DeckIntent
 import com.controldesk.app.viewmodel.DeckRecording
 import com.controldesk.app.viewmodel.DeckTimer
@@ -92,7 +97,10 @@ import com.controldesk.domain.model.DeckPress
 import com.controldesk.domain.model.DeckProfile
 import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.model.PinnedAppShortcut
+import com.controldesk.domain.model.fileName
 import com.controldesk.domain.model.linkedTo
+import com.controldesk.domain.model.takeWhole
+import com.controldesk.domain.model.toFileText
 
 private enum class DeckDialog { NewProfile, ProfileSettings, LinkApp, DeletePage }
 
@@ -127,12 +135,15 @@ fun DeckScreen(
         onIntent(DeckIntent.HoldProfile(dialog != null))
         onDispose { onIntent(DeckIntent.HoldProfile(false)) }
     }
+    val save = rememberTextFileSaver { onIntent(DeckIntent.ProfileSaved(it)) }
+    val openProfile = rememberTextFilePicker { onIntent(DeckIntent.ReadProfile(it)) }
+    state.importing?.let { ImportDialog(it, state.canShare, onIntent) }
     when (dialog) {
         DeckDialog.NewProfile -> NewProfileDialog(state.canShare, { dialog = null }) { name, onComputer ->
             dialog = null
             onIntent(DeckIntent.CreateProfile(name, onComputer))
         }
-        DeckDialog.ProfileSettings -> state.profile?.let { ProfileDialog(it, state, onIntent, onLinkApp = { dialog = DeckDialog.LinkApp }) { dialog = null } }
+        DeckDialog.ProfileSettings -> state.profile?.let { ProfileDialog(it, state, onIntent, onLinkApp = { dialog = DeckDialog.LinkApp }, onExport = { save(it.fileName, it.toFileText()) }) { dialog = null } }
         DeckDialog.LinkApp -> LinkAppDialog(state, onIntent) { dialog = DeckDialog.ProfileSettings }
         DeckDialog.DeletePage -> ConfirmDialog(
             title = "Remover esta página?",
@@ -153,12 +164,12 @@ fun DeckScreen(
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 8.dp)) {
             val recording = state.recording
             if (recording != null) RecordingBar(state, recording, onIntent)
-            else DeckTopBar(state, hosts, onIntent, onSelectHost, onShowApps, onSettings) { dialog = it }
+            else DeckTopBar(state, hosts, onIntent, onSelectHost, onShowApps, onSettings, openProfile) { dialog = it }
             val profile = state.profile
             when {
                 profile != null -> DeckPages(profile, state, timers, volumeMuted, micMuted, onIntent, Modifier.weight(1f))
                 state.isLoading -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
-                else -> EmptyDeck(Modifier.weight(1f)) { dialog = DeckDialog.NewProfile }
+                else -> EmptyDeck(Modifier.weight(1f), openProfile) { dialog = DeckDialog.NewProfile }
             }
             if (state.isEditing && profile != null) {
                 Text(
@@ -188,6 +199,7 @@ private fun DeckTopBar(
     onSelectHost: (Int) -> Unit,
     onShowApps: () -> Unit,
     onSettings: () -> Unit,
+    onImport: () -> Unit,
     onDialog: (DeckDialog) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -227,6 +239,7 @@ private fun DeckTopBar(
                     DropdownMenuItem({ Text("Configurar este perfil") }, onClick = { menu = false; onDialog(DeckDialog.ProfileSettings) })
                 }
                 DropdownMenuItem({ Text("Novo perfil") }, onClick = { menu = false; onDialog(DeckDialog.NewProfile) })
+                DropdownMenuItem({ Text("Importar perfil") }, onClick = { menu = false; onImport() })
                 if (hosts.size > 1) {
                     HorizontalDivider()
                     hosts.forEachIndexed { index, host ->
@@ -347,9 +360,11 @@ private fun DeckGrid(
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(4.dp), Alignment.Center) {
         val landscape = maxWidth > maxHeight
-        val columns = if (landscape) maxOf(profile.columns, profile.rows) else minOf(profile.columns, profile.rows)
-        val rows = profile.columns * profile.rows / columns
-        val side = minOf((maxWidth - GAP * (columns - 1)) / columns, (maxHeight - GAP * (rows - 1)) / rows)
+        fun side(columns: Int, rows: Int) = minOf((maxWidth - GAP * (columns - 1)) / columns, (maxHeight - GAP * (rows - 1)) / rows)
+        // Lying down, the grid turns too when that makes the keys larger.
+        val turned = landscape && side(profile.rows, profile.columns) > side(profile.columns, profile.rows)
+        val (columns, rows) = if (turned) profile.rows to profile.columns else profile.columns to profile.rows
+        val side = side(columns, rows)
         Column(verticalArrangement = Arrangement.spacedBy(GAP)) {
             repeat(rows) { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
@@ -506,7 +521,7 @@ internal fun TimerEndedDialog(titles: List<String>, onDismiss: () -> Unit) = Ale
 )
 
 @Composable
-private fun EmptyDeck(modifier: Modifier, onCreate: () -> Unit) {
+private fun EmptyDeck(modifier: Modifier, onImport: () -> Unit, onCreate: () -> Unit) {
     Column(
         modifier.fillMaxWidth().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -519,6 +534,7 @@ private fun EmptyDeck(modifier: Modifier, onCreate: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Button(onClick = onCreate) { Text("Criar deck") }
+        TextButton(onImport) { Text("Importar perfil") }
     }
 }
 
@@ -551,7 +567,7 @@ private fun NewProfileDialog(canShare: Boolean, onDismiss: () -> Unit, onCreate:
         title = { Text("Novo perfil") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it.take(40) }, label = { Text("Nome") }, placeholder = { Text("Meu deck") }, singleLine = true)
+                OutlinedTextField(name, { name = it.takeWhole(DeckProfile.MAX_NAME) }, label = { Text("Nome") }, placeholder = { Text("Meu deck") }, singleLine = true)
                 PlacePicker(onComputer, canShare) { onComputer = it }
             }
         },
@@ -561,15 +577,42 @@ private fun NewProfileDialog(canShare: Boolean, onDismiss: () -> Unit, onCreate:
 }
 
 @Composable
+private fun ImportDialog(profile: DeckProfile, canShare: Boolean, onIntent: (DeckIntent) -> Unit) {
+    var onComputer by rememberSaveable { mutableStateOf(canShare) }
+    AlertDialog(
+        onDismissRequest = { onIntent(DeckIntent.CancelImport) },
+        title = { Text("Importar “${profile.name}”?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("${profile.pages.sumOf { it.keys.size }} tecla(s). Elas podem abrir programas, digitar e enviar pedidos: só importe de quem você confia.")
+                PlacePicker(onComputer, canShare) { onComputer = it }
+            }
+        },
+        confirmButton = { TextButton({ onIntent(DeckIntent.ImportProfile(onComputer)) }) { Text("Importar") } },
+        dismissButton = { TextButton({ onIntent(DeckIntent.CancelImport) }) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun Stepper(label: String, value: Int, max: Int, onChange: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    Text(label, Modifier.weight(1f))
+    IconButton({ onChange(value - 1) }, enabled = value > 1) { Icon(Icons.Default.Remove, "Menos ${label.lowercase()}") }
+    Text("$value", Modifier.width(24.dp).semantics { contentDescription = "$value ${label.lowercase()}" }, textAlign = TextAlign.Center)
+    IconButton({ onChange(value + 1) }, enabled = value < max) { Icon(Icons.Default.Add, "Mais ${label.lowercase()}") }
+}
+
+@Composable
 private fun ProfileDialog(
     profile: DeckProfile,
     state: DeckUiState,
     onIntent: (DeckIntent) -> Unit,
     onLinkApp: () -> Unit,
+    onExport: (DeckProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember(profile.id) { mutableStateOf(profile.name) }
     var deleting by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     if (deleting) {
         ConfirmDialog(
             title = "Apagar “${profile.name}”?",
@@ -579,6 +622,18 @@ private fun ProfileDialog(
             onDismiss()
             onIntent(DeckIntent.DeleteProfile)
         }
+        return
+    }
+    if (exporting) {
+        AlertDialog(
+            onDismissRequest = { exporting = false },
+            title = { Text("Exportar “${profile.name}”?") },
+            text = {
+                Text("O arquivo leva tudo o que está no perfil, sem proteção: textos, endereços, imagens e senhas ou chaves de pedidos HTTP. Só envie a quem pode ver isso.")
+            },
+            confirmButton = { TextButton({ onDismiss(); onExport(profile) }) { Text("Salvar arquivo") } },
+            dismissButton = { TextButton({ exporting = false }) { Text("Cancelar") } },
+        )
         return
     }
     fun rename() {
@@ -593,8 +648,8 @@ private fun ProfileDialog(
         title = { Text("Configurar perfil") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it.take(40) }, label = { Text("Nome") }, singleLine = true)
-                Text("Teclas por página", color = DeskColors.TextMuted, fontSize = 13.sp)
+                OutlinedTextField(name, { name = it.takeWhole(DeckProfile.MAX_NAME) }, label = { Text("Nome") }, singleLine = true)
+                Text("Teclas por página: ${profile.columns * profile.rows}", color = DeskColors.TextMuted, fontSize = 13.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     DeckProfile.SIZES.forEach { (columns, rows) ->
                         FilterChip(
@@ -604,11 +659,18 @@ private fun ProfileDialog(
                         )
                     }
                 }
+                Stepper("Colunas", profile.columns, DeckProfile.MAX_COLUMNS) { onIntent(DeckIntent.ResizeProfile(it, profile.rows)) }
+                Stepper("Linhas", profile.rows, DeckProfile.MAX_ROWS) { onIntent(DeckIntent.ResizeProfile(profile.columns, it)) }
+                Text("Com o aparelho em pé. As teclas mantêm a ordem.", color = DeskColors.TextMuted, fontSize = 13.sp)
                 if (profile.hiddenKeys > 0) {
                     Text("${profile.hiddenKeys} tecla(s) não cabem neste tamanho. Elas voltam se você aumentar.", color = DeskColors.Warning, fontSize = 13.sp)
                 }
                 LinkedApps(profile, onIntent) { rename(); onLinkApp() }
                 PlacePicker(state.isShared, state.canShare) { onIntent(DeckIntent.MoveProfile(it)) }
+                FlowRow {
+                    TextButton({ rename(); onDismiss(); onIntent(DeckIntent.DuplicateProfile) }) { Text("Duplicar perfil") }
+                    TextButton({ exporting = true }) { Text("Exportar perfil") }
+                }
                 TextButton(onClick = { deleting = true }) { Text("Apagar perfil", color = DeskColors.Danger) }
             }
         },

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.controldesk.domain.model.AgentRealtimeEvent
 import com.controldesk.domain.model.ConnectedDevice
+import com.controldesk.domain.model.DeviceKind
 import com.controldesk.domain.model.DeckAction
 import com.controldesk.domain.model.DeckActionType
 import com.controldesk.domain.model.DeckApp
@@ -11,7 +12,6 @@ import com.controldesk.domain.model.DeckKey
 import com.controldesk.domain.model.DeckPage
 import com.controldesk.domain.model.DeckPress
 import com.controldesk.domain.model.DeckProfile
-import com.controldesk.domain.model.DeviceKind
 import com.controldesk.domain.model.LocalDeck
 import com.controldesk.domain.model.MacFileListing
 import com.controldesk.domain.model.ObsState
@@ -21,12 +21,17 @@ import com.controldesk.domain.model.RealtimeConnectionState
 import com.controldesk.domain.model.RunningApp
 import com.controldesk.domain.model.SharedDeck
 import com.controldesk.domain.model.linkedTo
+import com.controldesk.domain.model.profileFromFile
+import com.controldesk.domain.model.renewed
+import com.controldesk.domain.model.takeWhole
 import com.controldesk.domain.repository.AgentGateway
 import com.controldesk.domain.repository.AgentRealtime
 import com.controldesk.domain.repository.DeckAlarm
 import com.controldesk.domain.repository.DeckRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
@@ -91,6 +97,8 @@ data class DeckUiState(
     /** What OBS is doing now; null while it is closed. */
     val obs: ObsState? = null,
     val obsChoices: ObsState? = null,
+    /** Read from a file and waiting for the user to accept it. */
+    val importing: DeckProfile? = null,
     val feedback: String? = null,
 ) {
     val profiles: List<DeckProfile> get() = (shared + local).distinctBy { it.id }
@@ -118,6 +126,12 @@ sealed interface DeckIntent {
     data class ResizeProfile(val columns: Int, val rows: Int) : DeckIntent
     data class MoveProfile(val toComputer: Boolean) : DeckIntent
     data object DeleteProfile : DeckIntent
+    data object DuplicateProfile : DeckIntent
+    data class ProfileSaved(val worked: Boolean) : DeckIntent
+    /** [text] is null when the chosen file could not be read. */
+    data class ReadProfile(val text: String?) : DeckIntent
+    data class ImportProfile(val onComputer: Boolean) : DeckIntent
+    data object CancelImport : DeckIntent
     data class LinkApp(val app: DeckApp) : DeckIntent
     data class UnlinkApp(val app: DeckApp) : DeckIntent
     /** While true, applications opened on the computer do not change the profile. */
@@ -148,6 +162,7 @@ class DeckViewModel(
     alarm: DeckAlarm,
     coroutineScope: CoroutineScope? = null,
     private val random: Random = Random,
+    private val background: CoroutineDispatcher = Dispatchers.Default,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : ViewModel() {
     private val scope = coroutineScope ?: viewModelScope
@@ -211,6 +226,27 @@ class DeckViewModel(
             is DeckIntent.ResizeProfile -> editProfile { it.copy(columns = intent.columns, rows = intent.rows) }
             is DeckIntent.MoveProfile -> moveProfile(intent.toComputer)
             DeckIntent.DeleteProfile -> deleteProfile()
+            DeckIntent.DuplicateProfile -> shown?.let {
+                addProfile(it.copy(name = "${it.name.takeWhole(DeckProfile.MAX_NAME - COPY.length)}$COPY"), _uiState.value.isShared)
+            }
+            is DeckIntent.ProfileSaved -> _uiState.update {
+                it.copy(feedback = if (intent.worked) "Perfil exportado." else "Não foi possível salvar o arquivo.")
+            }
+            is DeckIntent.ReadProfile -> scope.launch {
+                // Many pictures make a large file.
+                val read = withContext(background) { intent.text?.let(::profileFromFile) }
+                _uiState.update {
+                    it.copy(
+                        importing = read?.getOrNull(),
+                        feedback = if (read == null) "Não foi possível ler este arquivo." else read.exceptionOrNull()?.message ?: it.feedback,
+                    )
+                }
+            }
+            is DeckIntent.ImportProfile -> {
+                _uiState.value.importing?.let { addProfile(it, intent.onComputer && _uiState.value.canShare) }
+                _uiState.update { it.copy(importing = null) }
+            }
+            DeckIntent.CancelImport -> _uiState.update { it.copy(importing = null) }
             is DeckIntent.LinkApp -> {
                 editProfile { it.copy(apps = it.apps - intent.app + intent.app) }
                 // It was on the screen, so it stays there.
@@ -502,7 +538,19 @@ class DeckViewModel(
     }
 
     private fun createProfile(name: String, onComputer: Boolean) {
-        val profile = DeckProfile.starter(name.trim().ifEmpty { "Meu deck" })
+        insertProfile(DeckProfile.starter(name.trim().ifEmpty { "Meu deck" }), onComputer)
+    }
+
+    /** An application opens one profile only, so the copy leaves out those that already have theirs. */
+    private fun addProfile(profile: DeckProfile, onComputer: Boolean) {
+        val free = profile.apps.filter { _uiState.value.profiles.linkedTo(it.name, it.path) == null }
+        val taken = _uiState.value.profiles.map { it.name }
+        val name = if (profile.name !in taken) profile.name else generateSequence(2) { it + 1 }
+            .map { n -> " ($n)".let { profile.name.takeWhole(DeckProfile.MAX_NAME - it.length) + it } }.first { it !in taken }
+        insertProfile(profile.renewed().copy(name = name, apps = free), onComputer)
+    }
+
+    private fun insertProfile(profile: DeckProfile, onComputer: Boolean) {
         _uiState.update {
             if (onComputer) it.copy(shared = it.shared + profile) else it.copy(local = it.local + profile)
         }
@@ -656,6 +704,7 @@ class DeckViewModel(
     )
 
     private companion object {
+        const val COPY = " (cópia)"
         const val MIN_RECORDED_PAUSE_MS = 100
         const val MAX_RECORDED_PAUSE_MS = 5_000
     }

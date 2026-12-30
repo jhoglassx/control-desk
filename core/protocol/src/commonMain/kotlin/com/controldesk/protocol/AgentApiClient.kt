@@ -120,12 +120,13 @@ class AgentApiClient(
             bearerAuth(token)
         }.body()
 
-    /** One key may hold 30 seconds of pauses besides its actions. */
+    /** One key may hold 30 seconds of pauses besides its actions, and each HTTP request may take 12. */
     suspend fun runDeck(baseUrl: String, token: String, request: DeckRunRequest) {
         httpClient.post("$baseUrl/deck/run") {
+            val limit = 60_000L + 12_000 * request.actions.count { it.type == "http" }
             timeout {
-                requestTimeoutMillis = 60_000
-                socketTimeoutMillis = 60_000
+                requestTimeoutMillis = limit
+                socketTimeoutMillis = limit
             }
             bearerAuth(token)
             contentType(ContentType.Application.Json)

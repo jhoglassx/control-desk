@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.controldesk.app.theme.DeskColors
 import com.controldesk.domain.model.DeckAction
 import com.controldesk.domain.model.DeckActionType
+import com.controldesk.domain.model.DeckHttp
 import com.controldesk.domain.model.DeckKey
 import com.controldesk.domain.model.DeckPress
 import com.controldesk.domain.model.ObsCommand
@@ -57,6 +59,7 @@ internal val deckActionNames = listOf(
     DeckActionType.OPEN to "Abrir aplicativo",
     DeckActionType.CLOSE to "Fechar aplicativo",
     DeckActionType.WEBSITE to "Abrir site",
+    DeckActionType.HTTP to "Enviar pedido HTTP",
     DeckActionType.KEYS to "Atalho de teclado ou mídia",
     DeckActionType.TEXT to "Digitar texto",
     DeckActionType.SOUND to "Tocar som no computador",
@@ -129,6 +132,7 @@ internal val mediaKeys = listOf("previous" to "Anterior", "playpause" to "Tocar/
 internal fun deckIcon(action: DeckAction?, muted: Boolean = false): ImageVector = when (action?.type) {
     DeckActionType.CLOSE -> Icons.Default.Close
     DeckActionType.WEBSITE -> Icons.Default.Language
+    DeckActionType.HTTP -> Icons.Default.Http
     DeckActionType.KEYS -> when (action.value) {
         "playpause" -> Icons.Default.PlayArrow
         "next" -> Icons.Default.SkipNext
@@ -167,6 +171,9 @@ internal fun deckIcon(action: DeckAction?, muted: Boolean = false): ImageVector 
     else -> Icons.Default.Apps
 }
 
+/** Without the rest of the address, which may carry a key. */
+internal fun hostOf(address: String) = address.substringAfter("://").takeWhile { it !in "/?#" }.substringAfterLast('@').removePrefix("www.")
+
 internal fun clockText(seconds: Int): String {
     fun two(value: Int) = value.toString().padStart(2, '0')
     val hours = seconds / 3600
@@ -189,6 +196,7 @@ internal fun describe(action: DeckAction, os: OsType): String = when (action.typ
     DeckActionType.VOLUME, DeckActionType.MIC ->
         if (action.value == "mute") "Ligar/desligar mudo" else "${action.value}%"
     DeckActionType.DELAY -> "${action.value} ms"
+    DeckActionType.HTTP -> "${DeckHttp.from(action.extra).method} ${hostOf(action.value)}"
     DeckActionType.OBS -> listOf(obsCommands.firstOrNull { it.first == action.value }?.second.orEmpty(), action.extra)
         .filter { it.isNotBlank() }.joinToString(": ")
     DeckActionType.TIMER -> clockText(action.value.toIntOrNull() ?: 0)

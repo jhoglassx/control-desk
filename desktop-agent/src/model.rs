@@ -118,7 +118,8 @@ pub struct DeckAction {
     #[serde(rename = "type")]
     pub kind: String,
     pub value: String,
-    /// Project or document for `open`; scene, source or input for `obs`.
+    /// Project or document for `open`; scene, source or input for `obs`;
+    /// method, headers and body, as JSON, for `http`.
     pub extra: String,
 }
 

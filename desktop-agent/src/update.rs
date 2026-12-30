@@ -83,13 +83,8 @@ fn parse(text: &str) -> Result<Option<Release>> {
 }
 
 fn curl(args: &[&str], timeout: Duration) -> Result<String> {
-    let program = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\curl.exe")
-    } else {
-        "/usr/bin/curl".into()
-    };
     let https = ["--proto", "=https", "--proto-redir", "=https", "-sSL", "-A", "control-desk-agent"];
-    process::run(&program.to_string_lossy(), &[&https[..], args].concat(), timeout)
+    process::run(&process::curl(), &[&https[..], args].concat(), timeout)
 }
 
 /// Looks for a newer version. `Ok(None)` means this one is current.

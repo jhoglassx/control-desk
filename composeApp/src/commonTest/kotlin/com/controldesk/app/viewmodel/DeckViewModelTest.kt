@@ -15,12 +15,14 @@ import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.model.RunningApp
 import com.controldesk.domain.model.SharedDeck
 import com.controldesk.domain.model.SystemCommand
+import com.controldesk.domain.model.toFileText
 import com.controldesk.domain.repository.DeckAlarm
 import com.controldesk.testing.FakeAgentGateway
 import com.controldesk.testing.FakeAgentRealtime
 import com.controldesk.testing.FakeDeckRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -46,7 +48,7 @@ class DeckViewModelTest {
     private fun host(id: String) = PairedHost(id, id, id, 8741, OsType.WINDOWS, 0, "token")
 
     private fun deckTest(block: suspend TestScope.(DeckViewModel) -> Unit) = runTest {
-        val model = DeckViewModel(repository, FakeAgentGateway(), realtime, alarm, backgroundScope, Random(1)) { testScheduler.currentTime }
+        val model = DeckViewModel(repository, FakeAgentGateway(), realtime, alarm, backgroundScope, Random(1), StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
         send(model, DeckIntent.SelectHost(pc))
         block(model)
     }
@@ -573,5 +575,40 @@ class DeckViewModelTest {
         assertEquals(ran, repository.ran.size, "nothing else runs without being recorded")
         send(model, DeckIntent.StopRecording(keep = true))
         assertEquals(listOf("sleep"), model.state.editing!!.draft.actions.map { it.value })
+    }
+
+    @Test
+    fun profilesAreCopiedAndImportedWithoutTakingLinkedApps() = deckTest { model ->
+        send(model, DeckIntent.CreateProfile("Casa", onComputer = true))
+        send(model, DeckIntent.CreateProfile("Jogos", onComputer = false))
+        send(model, DeckIntent.LinkApp(DeckApp("Game", "/apps/Game")))
+        val games = model.state.profile!!
+        val file = games.toFileText()
+        send(model, DeckIntent.DuplicateProfile)
+        assertEquals(listOf("Jogos", "Jogos (cópia)"), repository.phones["pc"]!!.profiles.map { it.name })
+        assertEquals("Jogos (cópia)", model.state.profile?.name)
+        assertTrue(model.state.profile!!.apps.isEmpty())
+
+        send(model, DeckIntent.ReadProfile("outra coisa"))
+        assertNull(model.state.importing)
+        assertEquals("Este arquivo não é um perfil do Control Desk.", model.state.feedback)
+        send(model, DeckIntent.ReadProfile(null))
+        assertEquals("Não foi possível ler este arquivo.", model.state.feedback)
+
+        send(model, DeckIntent.ReadProfile(file))
+        assertEquals(1, repository.computers["pc"]!!.profiles.size, "nothing changes before the user agrees")
+        send(model, DeckIntent.CancelImport)
+        send(model, DeckIntent.SelectProfile(games.id))
+        send(model, DeckIntent.DeleteProfile)
+        send(model, DeckIntent.ReadProfile(file))
+        send(model, DeckIntent.ImportProfile(onComputer = true))
+        assertNull(model.state.importing)
+        send(model, DeckIntent.ReadProfile(file))
+        send(model, DeckIntent.ImportProfile(onComputer = false))
+        assertEquals("Jogos (2)", model.state.profile?.name)
+        val imported = repository.computers["pc"]!!.profiles.last()
+        assertEquals(listOf(DeckApp("Game", "/apps/Game")), imported.apps)
+        assertEquals("Jogos", imported.name)
+        assertTrue(imported.id != games.id)
     }
 }

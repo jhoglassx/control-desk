@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::obs::{self, ObsControl};
 use crate::platform::{AudioAction, Platform, CAMERA_MODES};
 use crate::sounds::Sounds;
-use crate::{files, Result};
+use crate::{files, http, Result};
 use base64::Engine;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -485,6 +485,9 @@ impl Agent {
                 }
                 "stop_sounds" => {}
                 "obs" => obs::check(value, &action.extra)?,
+                "http" => {
+                    http::config(value, &action.extra)?;
+                }
                 "system" => match value {
                     "lock" => {}
                     "sleep" if index + 1 < actions.len() => {
@@ -535,6 +538,7 @@ impl Agent {
                 Ok(())
             }
             "obs" => self.obs.run(value, &action.extra),
+            "http" => http::send(value, &action.extra),
             "system" if value == "lock" => self.platform.lock(),
             "system" => self.suspend_soon(),
             "volume" | "mic" => {

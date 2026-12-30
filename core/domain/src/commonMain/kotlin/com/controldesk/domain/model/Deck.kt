@@ -8,6 +8,7 @@ object DeckActionType {
     const val OPEN = "open"
     const val CLOSE = "close"
     const val WEBSITE = "website"
+    const val HTTP = "http"
     const val KEYS = "keys"
     const val VOLUME = "volume"
     const val MIC = "mic"
@@ -47,11 +48,8 @@ data class DeckAction(
 
     fun validationError(): String? = when (type) {
         DeckActionType.OPEN, DeckActionType.CLOSE -> "Escolha um aplicativo.".takeIf { value.isBlank() }
-        DeckActionType.WEBSITE -> "Informe um endereço que comece com http:// ou https://.".takeIf {
-            val address = value.trim()
-            val host = address.substringAfter("://", "").substringBefore('/')
-            address.substringBefore("://").lowercase() !in setOf("http", "https") || host.isBlank() || address.any(Char::isWhitespace)
-        }
+        DeckActionType.WEBSITE -> addressError()
+        DeckActionType.HTTP -> addressError() ?: "O endereço é longo demais.".takeIf { value.length > DeckHttp.MAX_URL } ?: DeckHttp.from(extra).validationError()
         DeckActionType.KEYS -> "Informe a tecla do atalho.".takeIf { value.isBlank() || value.endsWith("+") }
         DeckActionType.OUTPUT, DeckActionType.INPUT -> "Escolha um dispositivo de áudio.".takeIf { value.isBlank() }
         DeckActionType.DELAY -> "A pausa deve ter de 1 a 30000 milissegundos.".takeIf { value.toIntOrNull() !in 1..30_000 }
@@ -65,6 +63,12 @@ data class DeckAction(
         DeckActionType.OBS -> "Escolha o que fazer no OBS.".takeIf { value.isBlank() || (value in ObsCommand.withTarget && extra.isBlank()) }
         DeckActionType.PROFILE -> "Escolha um perfil.".takeIf { value.isBlank() }
         else -> null
+    }
+
+    private fun addressError() = "Informe um endereço que comece com http:// ou https://.".takeIf {
+        val address = value.trim()
+        val host = address.substringAfter("://", "").takeWhile { it !in "/?#" }.substringAfterLast('@')
+        address.substringBefore("://").lowercase() !in setOf("http", "https") || host.isEmpty() || host.startsWith(':') || address.any(Char::isWhitespace)
     }
 
     companion object {
@@ -255,15 +259,25 @@ data class DeckProfile(
     private fun editPage(pageId: String, edit: (DeckPage) -> DeckPage) =
         copy(pages = pages.map { if (it.id == pageId) edit(it) else it })
 
-    private fun withoutLostFolders(): DeckProfile {
-        val opened = pages.flatMap { it.keys }.flatMap { it.allActions }
-            .filter { it.type == DeckActionType.FOLDER }.map { it.value }.toSet()
-        val kept = pages.filter { it.parentId == null || (it.id in opened && page(it.parentId) != null) }
-        return if (kept.size == pages.size) this else copy(pages = kept).withoutLostFolders()
+    internal fun withoutLostFolders(): DeckProfile {
+        var kept = pages
+        while (true) {
+            val opened = kept.flatMap { it.keys }.flatMap { it.allActions }.filter { it.type == DeckActionType.FOLDER }.map { it.value }.toSet()
+            val ids = kept.map { it.id }.toSet()
+            val reachable = kept.filter { it.parentId == null || (it.id in opened && it.parentId in ids) }
+            if (reachable.size == kept.size) break
+            kept = reachable
+        }
+        return if (kept.size == pages.size) this else copy(pages = kept)
     }
 
     companion object {
-        /** Width and height in portrait; landscape exchanges them. */
+        const val MAX_NAME = 40
+        const val MAX_PAGES = 200
+        const val MAX_COLUMNS = 6
+        const val MAX_ROWS = 10
+
+        /** Common sizes: columns and rows with the device upright. */
         val SIZES = listOf(2 to 3, 2 to 4, 3 to 5, 4 to 6, 4 to 8)
 
         fun starter(name: String = "Meu deck"): DeckProfile {
@@ -307,3 +321,6 @@ fun List<DeckProfile>.linkedTo(name: String, path: String?): DeckProfile? {
 }
 
 fun deckId(): String = Random.nextLong().toULong().toString(36)
+
+/** Shortens without cutting an emoji in half. */
+fun String.takeWhole(length: Int): String = take(length).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }

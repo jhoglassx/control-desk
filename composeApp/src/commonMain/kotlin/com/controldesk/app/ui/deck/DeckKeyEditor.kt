@@ -70,6 +70,7 @@ import com.controldesk.app.viewmodel.DeckKeyEdit
 import com.controldesk.app.viewmodel.DeckUiState
 import com.controldesk.domain.model.DeckAction
 import com.controldesk.domain.model.DeckActionType
+import com.controldesk.domain.model.DeckHttp
 import com.controldesk.domain.model.DeckKey
 import com.controldesk.domain.model.DeckNext
 import com.controldesk.domain.model.DeckPress
@@ -78,6 +79,7 @@ import com.controldesk.domain.model.MacFileEntry
 import com.controldesk.domain.model.MacFileListing
 import com.controldesk.domain.model.ObsCommand
 import com.controldesk.domain.model.OsType
+import com.controldesk.domain.model.takeWhole
 import com.controldesk.domain.model.PinnedAppShortcut
 import com.controldesk.domain.model.deckId
 import kotlinx.serialization.json.Json
@@ -169,11 +171,11 @@ internal fun DeckKeyEditor(edit: DeckKeyEdit, state: DeckUiState, os: OsType, on
                 IconButton({ onIntent(DeckIntent.CloseEditor) }) { Icon(Icons.Default.Close, "Cancelar", tint = DeskColors.TextPrimary) }
             }
             DeckKeyTile(shown, false, false, false, null, {}, {}, {}, Modifier.size(96.dp).align(Alignment.CenterHorizontally))
-            OutlinedTextField(shown.title, { look { copy(title = it.take(30)) } }, Modifier.fillMaxWidth(), label = { Text("Título") }, singleLine = true)
+            OutlinedTextField(shown.title, { look { copy(title = it.takeWhole(30)) } }, Modifier.fillMaxWidth(), label = { Text("Título") }, singleLine = true)
             if (shown.photo == null) {
                 OutlinedTextField(
                     shown.symbol,
-                    { look { copy(symbol = it.trim().take(12)) } },
+                    { look { copy(symbol = it.trim().takeWhole(12)) } },
                     Modifier.fillMaxWidth(),
                     label = { Text("Emoji no lugar do ícone (opcional)") },
                     singleLine = true,
@@ -273,9 +275,6 @@ private val StepSaver = Saver<Pair<Int, DeckAction>?, List<Any>>(
     { step -> step?.let { listOf(it.first, Json.encodeToString(DeckAction.serializer(), it.second)) } },
     { (it[0] as Int) to Json.decodeFromString<DeckAction>(it[1] as String) },
 )
-
-/** Shortens without cutting an emoji in half. */
-private fun String.takeWhole(length: Int) = take(length).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
 
 /** Nothing to configure. */
 private val SIMPLE_ACTIONS = setOf(DeckActionType.NEXT_PAGE, DeckActionType.PREVIOUS_PAGE, DeckActionType.STOP_SOUNDS, DeckActionType.STOPWATCH)
@@ -398,6 +397,7 @@ private fun ActionDialog(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
+                    initial.type == DeckActionType.HTTP -> HttpFields(action) { action = it }
                     initial.type == DeckActionType.TEXT -> {
                         OutlinedTextField(
                             action.value,
@@ -456,12 +456,13 @@ private fun ActionDialog(
             }
         },
         confirmButton = {
-            if (initial.type in setOf(DeckActionType.WEBSITE, DeckActionType.KEYS, DeckActionType.DELAY, DeckActionType.TEXT, DeckActionType.TIMER)) {
+            if (initial.type in setOf(DeckActionType.WEBSITE, DeckActionType.HTTP, DeckActionType.KEYS, DeckActionType.DELAY, DeckActionType.TEXT, DeckActionType.TIMER)) {
                 TextButton(
                     enabled = action.validationError() == null,
                     onClick = {
                         val label = when (action.type) {
-                            DeckActionType.WEBSITE -> action.value.substringAfter("://").substringBefore('/').removePrefix("www.")
+                            DeckActionType.WEBSITE -> hostOf(action.value)
+                            DeckActionType.HTTP -> hostOf(action.value)
                             DeckActionType.TEXT -> action.value.trim().lineSequence().first().takeWhole(30).ifBlank { "Texto" }
                             else -> describe(action, os)
                         }
@@ -549,6 +550,42 @@ private fun ObsFields(
         }
     }
     TextButton({ onChange(DeckAction(action.type)) }) { Text("Escolher outra ação do OBS") }
+}
+
+@Composable
+private fun HttpFields(action: DeckAction, onChange: (DeckAction) -> Unit) {
+    val request = DeckHttp.from(action.extra)
+    // Lines still being typed stay as they are; only the others are sent.
+    var headers by rememberSaveable { mutableStateOf(request.headers.joinToString("\n")) }
+    fun change(changed: DeckHttp) = onChange(action.copy(extra = changed.toExtra()))
+    Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            action.value,
+            { onChange(action.copy(value = it.trim())) },
+            label = { Text("Endereço") },
+            placeholder = { Text("http://") },
+            maxLines = 3,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        ChipRow(DeckHttp.METHODS.map { it to it }, { it == request.method }) { change(request.copy(method = it)) }
+        OutlinedTextField(
+            headers,
+            {
+                headers = it
+                change(request.copy(headers = it.lines().map(String::trim).filter(String::isNotEmpty)))
+            },
+            label = { Text("Cabeçalhos (opcional)") },
+            placeholder = { Text("Authorization: Bearer …") },
+            maxLines = 4,
+        )
+        OutlinedTextField(request.body, { change(request.copy(body = it)) }, label = { Text("Conteúdo (opcional)") }, placeholder = { Text("{ }") }, maxLines = 6)
+        action.takeIf { it.value.isNotBlank() }?.validationError()?.let { Text(it, color = DeskColors.Warning, fontSize = 13.sp) }
+        Text(
+            "Quem envia é o computador. O endereço e as chaves ficam guardados sem proteção, para todos os aparelhos que usam este perfil.",
+            color = DeskColors.TextMuted,
+            fontSize = 13.sp,
+        )
+    }
 }
 
 @Composable

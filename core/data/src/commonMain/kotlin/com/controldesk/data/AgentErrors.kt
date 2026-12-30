@@ -63,7 +63,8 @@ internal fun isOffline(error: Throwable): Boolean {
         if (current is HttpRequestTimeoutException ||
             current is UnresolvedAddressException ||
             current::class.simpleName?.contains("Connect", ignoreCase = true) == true ||
-            current::class.simpleName?.contains("IOException", ignoreCase = true) == true
+            current::class.simpleName?.contains("IOException", ignoreCase = true) == true ||
+            current::class.simpleName == "SocketException" // the phone changed networks or came back from sleep
         ) {
             return true
         }

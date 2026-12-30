@@ -5,6 +5,7 @@ pub mod auth;
 pub mod autostart;
 pub mod deck;
 pub mod files;
+pub mod http;
 pub mod keys;
 pub mod logging;
 pub mod model;

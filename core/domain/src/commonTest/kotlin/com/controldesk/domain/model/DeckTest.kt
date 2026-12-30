@@ -95,4 +95,82 @@ class DeckTest {
         assertEquals(null, DeckKey(0, actions = listOf(lock, sleep, page)).validationError())
         assertEquals(null, DeckKey(0, actions = listOf(sleep, lock), random = setOf(DeckPress.TAP)).validationError())
     }
+
+    @Test
+    fun anExportedProfileComesBackAsAnotherOne() {
+        val timer = DeckAction(DeckActionType.TIMER, "60", extra = "t")
+        val original = DeckProfile.starter("Jogos / TV").let { profile ->
+            profile.withKey(
+                profile.pages.single().id,
+                DeckKey(
+                    9,
+                    "Pasta",
+                    photo = "abc",
+                    actions = listOf(DeckAction(DeckActionType.FOLDER)),
+                    hold = listOf(timer, DeckAction(DeckActionType.PROFILE, profile.id)),
+                    next = DeckNext("n", actions = listOf(DeckAction(DeckActionType.WEBSITE, "https://a.b"))),
+                ),
+            )
+        }
+        assertEquals("Jogos _ TV.controldesk.json", original.fileName)
+        val read = profileFromFile(original.toFileText()).getOrThrow()
+        assertEquals(original, read)
+
+        val copy = read.renewed()
+        val ids = { p: DeckProfile -> p.pages.map { it.id } + p.id }
+        assertTrue((ids(copy) intersect ids(original).toSet()).isEmpty())
+        val key = copy.mainPages.single().keyAt(9)!!
+        assertEquals("abc", key.photo)
+        val folder = copy.page(key.actions.single().value)!!
+        assertEquals(copy.mainPages.single().id, folder.parentId)
+        assertEquals(copy.id, key.hold.last().value)
+        assertTrue(key.timer!!.extra !in listOf("t", "") && key.next!!.id != "n")
+        assertEquals("https://a.b", key.next!!.actions.single().value)
+    }
+
+    @Test
+    fun filesThatAreNotProfilesAreRefused() {
+        fun message(text: String) = profileFromFile(text).exceptionOrNull()?.message
+        assertEquals("Este arquivo não é um perfil do Control Desk.", message("foto"))
+        assertEquals("Este arquivo não é um perfil do Control Desk.", message("{}"))
+        assertEquals("Este perfil é de uma versão mais nova. Atualize o app.", message("""{"format":"control-desk-profile","version":2}"""))
+        assertEquals("Este arquivo está danificado.", message("""{"format":"control-desk-profile","version":1,"profile":{"id":"a","name":"b"}}"""))
+        val odd = """{"format":"control-desk-profile","version":1,"new":1,"profile":{"id":"a","name":" ","columns":99,"rows":-1,
+            "pages":[{"id":"p","keys":[{"slot":-1},{"slot":0},{"slot":0}]},{"id":"p"},{"id":"f","parentId":"x"}]}}"""
+        val profile = profileFromFile(odd).getOrThrow().renewed()
+        assertEquals(listOf<Any>("Perfil", 6, 1), listOf<Any>(profile.name, profile.columns, profile.rows))
+        assertEquals(listOf(0), profile.pages.single().keys.map { it.slot })
+    }
+
+    @Test
+    fun aHostileFileNeitherFreezesNorLeavesLostFolders() {
+        val emoji = "\uD83D\uDE00"
+        fun chain(count: Int) = DeckProfile(
+            "a",
+            emoji.repeat(30),
+            pages = listOf(DeckPage("main")) + (0 until count).map { n ->
+                DeckPage("p$n", parentId = "p${n - 1}", keys = listOf(DeckKey(0, actions = listOf(DeckAction(DeckActionType.FOLDER, "p${n + 1}")))))
+            },
+        ).toFileText()
+        assertEquals("Este perfil tem páginas demais.", profileFromFile(chain(5_000)).exceptionOrNull()?.message)
+        val profile = profileFromFile(chain(199)).getOrThrow().renewed()
+        assertEquals(1, profile.pages.size)
+        assertEquals(emoji.repeat(20), profile.name)
+        assertEquals(emoji, emoji.repeat(2).takeWhole(3))
+    }
+
+    @Test
+    fun httpRequestsAreChecked() {
+        fun error(url: String, http: DeckHttp = DeckHttp()) = DeckAction(DeckActionType.HTTP, url, http.toExtra()).validationError()
+        val full = DeckHttp("POST", listOf("Authorization: Bearer a:b"), "{\"on\":true}")
+        assertEquals(null, error("http://casa.local:8123/api", full))
+        assertEquals(null, error("https://u:p@casa.local:8123?x=@"))
+        assertEquals(full, DeckHttp.from(full.toExtra()))
+        assertEquals("", DeckHttp().toExtra())
+        for (url in listOf("ftp://a", "http://a b", "http://:80", "http://?x", "http://u:p@/")) assertTrue(error(url) != null, url)
+        for (line in listOf("Bearer abc", ": x", "Nome ruim: x", "Ação: x", "A: b\tc", "A: " + "é".repeat(2_048))) {
+            assertTrue(error("http://a", DeckHttp(headers = listOf(line))) != null, line)
+        }
+        assertTrue(error("http://a", DeckHttp(body = "é".repeat(8_193))) != null)
+    }
 }

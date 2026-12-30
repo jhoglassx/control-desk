@@ -515,6 +515,34 @@ async fn deck_text_is_typed_as_written() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deck_sends_http_requests() {
+    let s = start().await;
+    let token = s.pair().await;
+    let features = s.local("GET", "/health").await.1["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("http")));
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let seen = hits.clone();
+    let hook = |headers: axum::http::HeaderMap, body: String| async move {
+        seen.lock().unwrap().push(format!("{} {body}", headers["x-key"].to_str().unwrap()));
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let router = axum::Router::new().route("/hook", axum::routing::post(hook));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let run = |actions: Value| s.call(&token, "POST", "/deck/run", json!({ "actions": actions }));
+    let extra = json!({"method":"POST","headers":["X-Key: segredo"],"body":"{\"on\":true}"}).to_string();
+    let good = json!({"type":"http","value":url,"extra":extra});
+    let (status, reply) = run(json!([good, {"type":"http","value":"file:///segredo"}])).await;
+    assert_eq!(status, 500);
+    assert!(!reply.to_string().contains("segredo") && hits.lock().unwrap().is_empty(), "an invalid key does nothing");
+    assert_eq!(run(json!([good])).await.0, 200);
+    assert_eq!(*hits.lock().unwrap(), ["segredo {\"on\":true}"]);
+    let (status, reply) = run(json!([{"type":"http","value":url}])).await;
+    assert_eq!((status, &reply["message"]), (500, &json!("O endereço respondeu com o erro 405.")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deck_locks_and_suspends_after_answering() {
     let s = start().await;
     let token = s.pair().await;

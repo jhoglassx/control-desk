@@ -25,9 +25,9 @@ const MAX_BODY: usize = 256 * 1024;
 /// Every profile travels together and keys carry their own pictures.
 const MAX_DECK: usize = 16 * 1024 * 1024;
 /// Portable features a phone may offer for this computer.
-const FEATURES: [&str; 13] = [
+const FEATURES: [&str; 14] = [
     "apps", "windows", "pinned", "files", "browser", "audio", "devices", "hotkeys", "deck", "text", "sounds", "obs",
-    "system",
+    "system", "http",
 ];
 
 #[derive(Clone)]
