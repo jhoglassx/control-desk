@@ -9,6 +9,11 @@ pluginManagement {
     }
 }
 
+// Downloads the Java version the build asks for when the computer does not have it.
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
 dependencyResolutionManagement {
     repositories {
         google()
