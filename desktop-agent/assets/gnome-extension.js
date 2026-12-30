@@ -17,6 +17,7 @@ class Bridge {
     }
 
     disable() {
+        this._release();
         Gio.DBus.session.unown_name(this._name);
         this._object.unexport();
         this._object = null;
@@ -53,15 +54,36 @@ class Bridge {
 
     Focus(id) {
         const window = this._find(id);
-        if (window)
-            Main.activateWindow(window);
-        return !!window;
+        this._release();
+        if (!window)
+            return false;
+        const others = this._windows().filter(other => other !== window);
+        Main.activateWindow(window, global.display.get_current_time_roundtrip());
+        // A window still opening, or opened behind the overview, gets the focus from the shell a
+        // moment later. For one second, a window that was already here may not take it over.
+        let checks = 10;
+        this._hold = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+            const taken = others.includes(global.display.focus_window) && this._find(id);
+            if (taken)
+                Main.activateWindow(taken, global.display.get_current_time_roundtrip());
+            if (!taken && --checks > 0)
+                return GLib.SOURCE_CONTINUE;
+            this._hold = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+        return true;
+    }
+
+    _release() {
+        if (this._hold)
+            GLib.source_remove(this._hold);
+        this._hold = 0;
     }
 
     Close(id) {
         const window = this._find(id);
         if (window)
-            window.delete(global.get_current_time());
+            window.delete(global.display.get_current_time_roundtrip());
         return !!window;
     }
 
