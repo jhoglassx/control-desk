@@ -58,6 +58,8 @@ class AgentRealtimeClient(
                 var ws: WebSocketSession? = null
                 try {
                     _connectionState.value = RealtimeConnectionState.Connecting
+                    // The agent only speaks of OBS while it is open. In this stream, the reset keeps its order.
+                    _events.emit(AgentRealtimeEvent.Obs(null))
                     ws = httpClient.webSocketSession(agentWsUrl(host.host, host.port, host.token))
                     session = ws
                     _connectionState.value = RealtimeConnectionState.Connected
@@ -166,6 +168,8 @@ class AgentRealtimeClient(
                 )
             }
             WsMessageType.HEALTH -> _events.emit(AgentRealtimeEvent.Accessibility(message.accessibilityEnabled))
+            WsMessageType.OBS -> _events.emit(AgentRealtimeEvent.Obs(message.obs?.toState()))
+            WsMessageType.DECK -> message.deckRevision?.let { _events.emit(AgentRealtimeEvent.DeckChanged(it)) }
             WsMessageType.ACK -> {
                 if (message.apps.isNotEmpty()) {
                     _events.emit(AgentRealtimeEvent.Apps(mapRunningApps(message.apps)))

@@ -22,6 +22,8 @@ data class WsServerMessage(
     val ok: Boolean = true,
     val message: String? = null,
     val accessibilityEnabled: Boolean? = null,
+    val deckRevision: Long? = null,
+    val obs: ObsInfo? = null,
 )
 
 object WsMessageType {
@@ -35,6 +37,8 @@ object WsMessageType {
     const val ACK = "ack"
     const val ERROR = "error"
     const val HEALTH = "health"
+    const val DECK = "deck"
+    const val OBS = "obs"
 }
 
 fun agentWsUrl(host: String, port: Int, token: String): String =

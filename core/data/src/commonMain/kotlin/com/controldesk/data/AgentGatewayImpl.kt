@@ -9,7 +9,6 @@ import com.controldesk.domain.model.PinnedAppShortcut
 import com.controldesk.domain.model.MacFileEntry
 import com.controldesk.domain.model.MacFileListing
 import com.controldesk.domain.repository.AgentGateway
-import com.controldesk.logging.ControlDeskLog
 import com.controldesk.protocol.AgentApiClient
 import com.controldesk.protocol.BrowseFilesRequest
 import com.controldesk.protocol.BrowserCloseRequest
@@ -17,14 +16,8 @@ import com.controldesk.protocol.BrowserOpenRequest
 import com.controldesk.protocol.BrowserTabSwitchRequest
 import com.controldesk.protocol.MicRequest
 import com.controldesk.protocol.VolumeRequest
-import com.controldesk.protocol.agentBaseUrl
-import io.ktor.client.statement.bodyAsText
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.ResponseException
 import io.ktor.http.HttpStatusCode
-import io.ktor.util.network.UnresolvedAddressException
 import kotlinx.coroutines.CancellationException
 
 class AgentGatewayImpl(
@@ -93,9 +86,9 @@ class AgentGatewayImpl(
         throw error
     }
 
-    override suspend fun browseMacFiles(host: PairedHost, path: String?): MacFileListing = mapErrors {
+    override suspend fun browseMacFiles(host: PairedHost, path: String?, extensions: List<String>): MacFileListing = mapErrors {
         requireToken(host)
-        val result = api.browseFiles(host.baseUrl(), host.token, BrowseFilesRequest(path))
+        val result = api.browseFiles(host.baseUrl(), host.token, BrowseFilesRequest(path, extensions))
         MacFileListing(
             path = result.path,
             parentPath = result.parentPath,
@@ -191,65 +184,7 @@ class AgentGatewayImpl(
         api.setMic(host.baseUrl(), host.token, MicRequest(mute = mute, toggle = toggle, level = level))
     }
 
-    private fun PairedHost.baseUrl(): String = agentBaseUrl(host, port)
-
     private fun requireToken(host: PairedHost) {
         if (host.token.isBlank()) throw ControlDeskError.Unauthorized()
-    }
-
-    /** The agent explains refusals in Portuguese, e.g. a browser that is not installed. */
-    private suspend fun agentMessage(error: ResponseException): String? = runCatching {
-        com.controldesk.protocol.AgentJson.parseToJsonElement(error.response.bodyAsText())
-            .jsonObject["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-    }.getOrNull()
-
-    private suspend inline fun <T> mapErrors(block: () -> T): T {
-        try {
-            return block()
-        } catch (error: ControlDeskError) {
-            throw error
-        } catch (error: ResponseException) {
-            if (error.response.status == HttpStatusCode.Unauthorized) {
-                throw ControlDeskError.Unauthorized()
-            }
-            throw ControlDeskError.Generic(agentMessage(error) ?: "Erro do agente (${error.response.status.value})")
-        } catch (error: CancellationException) {
-            // Host changes and screen refreshes intentionally cancel stale requests.
-            // Preserve structured concurrency and avoid reporting them as agent failures.
-            throw error
-        } catch (error: Throwable) {
-            if (error !is ControlDeskError) {
-                ControlDeskLog.gateway.e(error) { "agent request failed: ${error.message}" }
-            }
-            if (isOffline(error) || isUnauthorizedBody(error)) {
-                if (isUnauthorizedBody(error)) throw ControlDeskError.Unauthorized()
-                throw ControlDeskError.Offline()
-            }
-            throw ControlDeskError.Generic(error.message ?: "Erro inesperado")
-        }
-    }
-
-    private fun isUnauthorizedBody(error: Throwable): Boolean {
-        val text = error.message.orEmpty()
-        return text.contains("401") && (
-            text.contains("Unauthorized", ignoreCase = true) ||
-                text.contains("NoTransformationFound", ignoreCase = true)
-            )
-    }
-
-    private fun isOffline(error: Throwable): Boolean {
-        var current: Throwable? = error
-        while (current != null) {
-            if (current is HttpRequestTimeoutException ||
-                current is UnresolvedAddressException ||
-                current::class.simpleName?.contains("Connect", ignoreCase = true) == true ||
-                current::class.simpleName?.contains("IOException", ignoreCase = true) == true
-            ) {
-                return true
-            }
-            current = current.cause
-        }
-        return error.message?.contains("Failed to connect", ignoreCase = true) == true ||
-            error.message?.contains("Connection refused", ignoreCase = true) == true
     }
 }

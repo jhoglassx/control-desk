@@ -47,7 +47,7 @@ data class InstalledAppInfo(
 data class InstalledAppsResponse(val apps: List<InstalledAppInfo> = emptyList())
 
 @Serializable
-data class BrowseFilesRequest(val path: String? = null)
+data class BrowseFilesRequest(val path: String? = null, val extensions: List<String> = emptyList())
 
 @Serializable
 data class BrowseFileEntry(val name: String, val path: String, val isDirectory: Boolean)

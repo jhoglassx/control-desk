@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
@@ -58,6 +59,7 @@ fun DeskScreen(
     onManageHosts: () -> Unit,
     onAdminAccessRequest: () -> Unit = onManageHosts,
     onManageShortcuts: () -> Unit = {},
+    onShowDeck: () -> Unit = {},
     onToggleReorganizeApps: (Boolean) -> Unit = {},
     onSelectAppForReorder: (String, Float, Float) -> Unit = { _, _, _ -> },
     onMoveSelectedAppBy: (Float, Float) -> Unit = { _, _ -> },
@@ -160,6 +162,12 @@ fun DeskScreen(
                         horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        IconButton(
+                            onClick = onShowDeck,
+                            modifier = Modifier.semantics { contentDescription = "Abrir deck" },
+                        ) {
+                            Icon(Icons.Default.Dashboard, contentDescription = null, tint = DeskColors.TextPrimary)
+                        }
                         IconButton(
                             onClick = { onToggleReorganizeApps(!uiState.isReorganizingApps) },
                             modifier = Modifier

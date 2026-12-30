@@ -82,7 +82,7 @@ class FakeAgentGateway(
         return result(appsByHost[host.id] ?: apps)
     }
     override suspend fun loadInstalledApps(host: PairedHost): List<PinnedAppShortcut> = result(emptyList())
-    override suspend fun browseMacFiles(host: PairedHost, path: String?): MacFileListing =
+    override suspend fun browseMacFiles(host: PairedHost, path: String?, extensions: List<String>): MacFileListing =
         result(MacFileListing(path = path ?: "/Users/test", parentPath = null))
 
     override suspend fun fetchHealth(host: PairedHost): Boolean? = result(true)

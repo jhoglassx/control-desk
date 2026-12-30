@@ -7,6 +7,7 @@ import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
@@ -23,7 +24,10 @@ class AgentApiClient(
     suspend fun deviceAction(baseUrl: String, token: String, request: DeviceActionRequest): DeviceActionResponse =
         httpClient.post("$baseUrl/devices/actions") {
             bearerAuth(token)
-            timeout { requestTimeoutMillis = 95_000 }
+            timeout {
+                requestTimeoutMillis = 95_000
+                socketTimeoutMillis = 95_000
+            }
             contentType(ContentType.Application.Json)
             setBody(request)
         }.body()
@@ -98,6 +102,36 @@ class AgentApiClient(
             contentType(ContentType.Application.Json)
             setBody(request)
         }.body()
+
+    suspend fun deck(baseUrl: String, token: String): DeckDocument =
+        httpClient.get("$baseUrl/deck") { bearerAuth(token) }.body()
+
+    suspend fun saveDeck(baseUrl: String, token: String, deck: DeckDocument): DeckDocument =
+        httpClient.put("$baseUrl/deck") {
+            timeout { requestTimeoutMillis = 20_000 }
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(deck)
+        }.body()
+
+    suspend fun obs(baseUrl: String, token: String): ObsInfo =
+        httpClient.get("$baseUrl/obs") {
+            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
+            bearerAuth(token)
+        }.body()
+
+    /** One key may hold 30 seconds of pauses besides its actions. */
+    suspend fun runDeck(baseUrl: String, token: String, request: DeckRunRequest) {
+        httpClient.post("$baseUrl/deck/run") {
+            timeout {
+                requestTimeoutMillis = 60_000
+                socketTimeoutMillis = 60_000
+            }
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+    }
 
     suspend fun audio(baseUrl: String, token: String): AudioResponse =
         httpClient.get("$baseUrl/system/audio") {

@@ -1,0 +1,98 @@
+package com.controldesk.domain.model
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class DeckTest {
+    private val folder = DeckAction(DeckActionType.FOLDER)
+    private fun profile() = DeckProfile("p", "P", pages = listOf(DeckPage("main")))
+
+    @Test
+    fun removingAFolderKeyRemovesEverythingInsideButNothingElse() {
+        val first = profile().withKey("main", DeckKey(0, "Jogos", actions = listOf(folder)))
+        val outer = first.page("main")!!.keyAt(0)!!.actions.single().value
+        assertEquals("Jogos", first.page(outer)?.name)
+        val nested = first.withKey(outer, DeckKey(1, "Dentro", actions = listOf(folder)))
+        val inner = nested.page(outer)!!.keyAt(1)!!.actions.single().value
+        assertNotNull(nested.page(inner))
+
+        val renamed = nested.withKey("main", nested.page("main")!!.keyAt(0)!!.copy(title = "Trabalho"))
+        assertEquals("Trabalho", renamed.page(outer)?.name)
+        assertEquals(1, renamed.page(outer)?.keys?.size, "editing the key keeps the folder")
+
+        assertEquals(listOf("main"), renamed.withoutKey("main", 0).pages.map { it.id })
+    }
+
+    @Test
+    fun keysMoveToEmptyAndOccupiedPositions() {
+        val keys = listOf(DeckKey(0, "a"), DeckKey(1, "b"))
+        val profile = DeckProfile("p", "P", pages = listOf(DeckPage("main", keys = keys)))
+        val swapped = profile.swap("main", 0, 1).page("main")!!
+        assertEquals("b" to "a", swapped.keyAt(0)?.title to swapped.keyAt(1)?.title)
+        val moved = profile.swap("main", 0, 9).page("main")!!
+        assertNull(moved.keyAt(0))
+        assertEquals("a", moved.keyAt(9)?.title)
+        assertEquals(1, profile.swap("main", 0, 9).copy(columns = 2, rows = 3).hiddenKeys)
+    }
+
+    @Test
+    fun foldersOpenedByHoldingAreKeptToo() {
+        val saved = profile().withKey("main", DeckKey(0, "Jogos", hold = listOf(folder)))
+        val id = saved.page("main")!!.keyAt(0)!!.hold.single().value
+        assertEquals("Jogos", saved.withNewPage().withKey("main", DeckKey(1, "x")).page(id)?.name)
+        assertNull(saved.withoutKey("main", 0).page(id))
+    }
+
+    @Test
+    fun oneMainPageAlwaysRemains() {
+        assertEquals(1, profile().withoutPage("main").mainPages.size)
+        assertEquals(1, profile().withNewPage().withoutPage("main").mainPages.size)
+    }
+
+    @Test
+    fun incompleteActionsAreRefused() {
+        fun ok(type: String, value: String) = DeckAction(type, value).validationError() == null
+        assertEquals(listOf(false, true, false), listOf("ftp://a", "https://a.com/x", "https://").map { ok(DeckActionType.WEBSITE, it) })
+        assertEquals(listOf(false, false, true), listOf("", "primary+", "primary+c").map { ok(DeckActionType.KEYS, it) })
+        assertEquals(listOf(false, true, false), listOf("0", "500", "30001").map { ok(DeckActionType.DELAY, it) })
+        assertNotNull(DeckKey(0).validationError())
+        assertNotNull(DeckKey(0, actions = List(2) { DeckAction(DeckActionType.DELAY, "20000") }).validationError())
+        assertNull(DeckProfile.starter().pages.single().keys.firstNotNullOfOrNull { it.validationError() })
+    }
+
+    @Test
+    fun alternatingKeysNeedBothSidesAndKeepTheirFolders() {
+        val folder = listOf(DeckAction(DeckActionType.FOLDER))
+        val key = DeckKey(0, "A", actions = listOf(DeckAction(DeckActionType.STOP_SOUNDS)), next = DeckNext("n", "B"))
+        assertTrue(key.validationError().orEmpty().startsWith("Para alternar"))
+        val saved = profile().withKey("main", key.withActions(DeckPress.NEXT_TAP, folder))
+        assertEquals(2, saved.pages.size)
+        val shown = saved.page("main")!!.keyAt(0)!!.showing(true)
+        assertEquals("B", shown.title)
+        assertEquals(DeckActionType.FOLDER, shown.actions.single().type)
+        assertEquals("A", key.withLook(true, DeckKey(0, "C")).title)
+        assertEquals(1, saved.withKey("main", key.copy(next = null)).pages.size)
+    }
+
+    @Test
+    fun anApplicationIsFoundByFileThenByName() {
+        val a = profile().copy(id = "a", apps = listOf(DeckApp("Word", "C:\\Menu\\Word.lnk")))
+        val b = profile().copy(id = "b", apps = listOf(DeckApp("Outro", "/Applications/Word.app")))
+        assertEquals("b", listOf(a, b).linkedTo("Word", "/applications/word.app/")?.id)
+        assertEquals("a", listOf(a, b).linkedTo("word", null)?.id)
+        assertEquals(null, listOf(a, b, profile()).linkedTo("Excel", ""))
+    }
+
+    @Test
+    fun suspendingComesLastOnTheComputer() {
+        val sleep = DeckAction(DeckActionType.SYSTEM, SystemCommand.SLEEP)
+        val lock = DeckAction(DeckActionType.SYSTEM, SystemCommand.LOCK)
+        val page = DeckAction(DeckActionType.NEXT_PAGE)
+        assertEquals("Suspender precisa ser a última ação.", DeckKey(0, actions = listOf(sleep, lock)).validationError())
+        assertEquals(null, DeckKey(0, actions = listOf(lock, sleep, page)).validationError())
+        assertEquals(null, DeckKey(0, actions = listOf(sleep, lock), random = setOf(DeckPress.TAP)).validationError())
+    }
+}

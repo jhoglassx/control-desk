@@ -800,6 +800,7 @@ class DeskViewModel(
                 when (event) {
                     is AgentRealtimeEvent.Apps -> applyAgentApps(host, event.apps)
                     is AgentRealtimeEvent.Audio -> applyAudio(host, event.state)
+                    is AgentRealtimeEvent.DeckChanged, is AgentRealtimeEvent.Obs -> Unit // DeckViewModel
                     is AgentRealtimeEvent.Accessibility -> {
                         val hint = listHintFor(_uiState.value.buttons, event.enabled)
                         listHintCache[host.id] = hint

@@ -56,4 +56,6 @@ class FakeAgentRealtime(
     suspend fun emitApps(apps: List<RunningApp>) {
         _events.emit(AgentRealtimeEvent.Apps(apps))
     }
+
+    suspend fun emit(event: AgentRealtimeEvent) = _events.emit(event)
 }

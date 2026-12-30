@@ -30,7 +30,7 @@ interface AgentGateway {
     suspend fun fetchHealth(host: PairedHost): Boolean?
     suspend fun loadRunningApps(host: PairedHost, includeIcons: Boolean): List<RunningApp>
     suspend fun loadInstalledApps(host: PairedHost): List<PinnedAppShortcut>
-    suspend fun browseMacFiles(host: PairedHost, path: String? = null): MacFileListing
+    suspend fun browseMacFiles(host: PairedHost, path: String? = null, extensions: List<String> = emptyList()): MacFileListing
     suspend fun fetchAudio(host: PairedHost): AudioState
     suspend fun launchApp(host: PairedHost, button: GridButton): List<RunningApp>
     suspend fun closeApp(host: PairedHost, button: GridButton): List<RunningApp>
