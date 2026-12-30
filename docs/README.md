@@ -4,7 +4,7 @@
 
 **Estado:** agente nativo em alfa para macOS, Windows e Linux/Ubuntu. iOS requer projeto Xcode externo. Veja [architecture.md](architecture.md).
 
-Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + **agente desktop** (Rust). O celular controla o computador na LAN: apps, janelas, abas, volume, microfone e câmeras.
+Painel remoto estilo Stream Deck — **Kotlin Multiplatform** (Android + iOS) + **agente desktop** (Rust). O celular controla o computador na LAN: deck de teclas (com texto, sons e temporizador), apps, janelas, abas, volume, microfone e câmeras.
 
 ---
 
@@ -58,7 +58,7 @@ packaging/macos/build-dmg.sh
 1. **Computador:** abrir o agente; ele atende na porta **8741** e mostra o PIN na página local.
 2. **Computador:** permitir o controle de janelas, quando o sistema exigir.
 3. **Celular:** buscar o computador na rede ou informar o IP, depois inserir o PIN de 6 dígitos.
-4. **Celular:** grade de apps e áudio.
+4. **Celular:** monte o deck; a grade de apps e áudio fica no botão **Apps abertos**.
 
 Detalhes: [agente](../desktop-agent/README.md), [mobile-app.md](mobile-app.md).
 
@@ -91,8 +91,9 @@ A lista completa está em [spec.md](spec.md#5-api-do-agente-protocolo-v1).
 | Onde | Arquivo |
 |------|---------|
 | Android | `{filesDir}/control_desk_hosts.json` (substituição atômica + recuperação `.bak`; desinstalar apaga o sandbox) |
+| App (Android e iOS) | `deck_local_*.json` (perfis só do aparelho), `deck_alternated_*.json` (a vez das teclas que alternam) e `deck_shared_*.json` (cópia dos perfis do computador) |
 | iOS | Documents/`control_desk_hosts.json` |
-| Agente | `~/.control-desk/paired.json` (tokens como hash) |
+| Agente | `~/.control-desk/paired.json` (tokens como hash) e `deck.json` (perfis do deck) |
 
 ---
 

@@ -10,7 +10,7 @@ Interação instantânea: **[interaction-rules.md](interaction-rules.md)**.
 
 ## 1. Visão
 
-O app mobile é o **painel remoto**: pareia com o agente desktop na LAN e controla apps, janelas e áudio.
+O app mobile é o **painel remoto**: pareia com o agente desktop na LAN, mostra o deck de teclas e controla apps, janelas e áudio.
 
 | Plataforma | Stack |
 |------------|-------|
@@ -19,7 +19,7 @@ O app mobile é o **painel remoto**: pareia com o agente desktop na LAN e contro
 | DI | Koin (`AppModule`) |
 | HTTP | Ktor client via `AgentApiClient` / `AgentGatewayImpl` |
 
-**Fora de escopo v1:** pareamento por QR, editor drag-and-drop, sub-páginas, sync na nuvem.
+**Fora de escopo v1:** pareamento por QR, editor drag-and-drop, sync na nuvem.
 
 ---
 
@@ -27,22 +27,63 @@ O app mobile é o **painel remoto**: pareia com o agente desktop na LAN e contro
 
 Na tela Pair, “Buscar computador na mesma rede” executa descoberta mDNS (NSD no Android, Bonjour no iOS) por até oito segundos. Selecionar um agente preenche nome, host e porta; o usuário ainda informa o PIN de conexão temporário exibido no computador. No modo painel, o cartão de primeira configuração informa que o PIN administrativo inicial do app é `8741`, explica quando será pedido e diferencia os dois PINs. A entrada manual continua disponível.
 
-Definida em `App.kt` — enum `AppScreen { Desk, Pair, PinnedApps }`.
+Definida em `App.kt` — enum `AppScreen { Deck, Desk, Pair, PinnedApps }`.
 
 | Tela | Composable | Entrada |
 |------|------------|---------|
-| **Desk** | `DeskScreen` | Padrão ao abrir o app |
+| **Deck** | `DeckScreen` | Padrão ao abrir o app, com computador pareado |
+| **Desk** (apps) | `DeskScreen` | Botão **Apps abertos** do deck; também é a tela quando não há computador pareado |
 | **Pair** | `PairHostScreen` | Ação de configurações/hosts ou CTA no estado vazio |
 | **PinnedApps** | `PinnedAppsScreen` | Botão **+** na Desk |
 
 **Transições:**
 
+- Deck ↔ Desk: **Apps abertos** / **Abrir deck**
+- Deck → Pair: **Configurações**
 - Desk → Pair: `onPairHost` / `onManageHosts`
 - Desk → PinnedApps: `onManagePinnedApps`
-- Pair → Desk: `← Voltar` ou após pareamento bem-sucedido
-- Após parear: `deskViewModel.refreshHosts()` + volta ao Desk
+- Pair → tela de origem (Deck ou Desk): `← Voltar` ou após pareamento bem-sucedido
+- Após parear: `deskViewModel.refreshHosts()` + volta à tela de origem
+- Voltar do sistema: sai da pasta aberta no deck
+- No modo painel, **Configurações** pede o PIN administrativo
 
 **Persistência de navegação:** `rememberSaveable` mantém a tela atual na rotação (se aplicável).
+
+---
+
+## 2.1 Tela Deck (`DeckScreen`)
+
+`DeckViewModel` (MVI: `DeckUiState` + `DeckIntent`) cuida dos perfis do computador selecionado.
+
+| Elemento | Comportamento |
+|----------|---------------|
+| Topo | Nome do perfil (menu para trocar, configurar ou criar perfil e, com vários computadores, trocar de computador), **Apps abertos**, **Editar deck** e **Configurações**. Dentro de pasta, seta para sair |
+| Grade | 6, 8, 15, 24 ou 32 teclas; deslizar troca de página, com pontos indicando a posição |
+| Toque | Executa as ações de tocar, com indicador na tecla e vibração; erro aparece em aviso |
+| Toque duplo e segurar | Executam as ações próprias de cada gesto. Só a tecla com toque duplo espera o segundo toque, por isso o toque simples dela demora um instante |
+| Alternar a cada toque | Chave no editor. A aba **2ª vez** tem ações, título, imagem e cor próprios. A tecla só troca de vez se o toque funcionou; cada celular guarda a sua vez, sem ler o estado do computador |
+| Ação aleatória | Com duas ou mais ações em um gesto, a chave **Sortear uma ação**: cada toque faz só uma delas, sem contar as pausas; a mesma pode sair duas vezes seguidas |
+| OBS | A ação **OBS: gravar, transmitir, cenas** pede primeiro o que fazer e, para cena, áudio ou fonte, qual (a lista vem do computador). A tecla mostra cena atual, gravando, gravação pausada, ao vivo, mudo ou ligada (câmera virtual), pela conexão WebSocket |
+| Imagem própria | **Usar uma imagem** abre o seletor de fotos do sistema (o app não vê as outras). A imagem é recortada em quadrado de 192 px, fica parada e é guardada no perfil |
+| Perfil que acompanha o app | Em **Configurar este perfil** > **Aparecer junto com um aplicativo**. Fora desses apps, volta o último perfil escolhido. Não muda durante a edição ou com uma caixa de configuração aberta, nem sem janela de app em uso (por exemplo, na área de trabalho). Precisa da conexão WebSocket. No Windows, prefira escolher o app em **Abertos agora**: nomes do Menu Iniciar podem ser diferentes do programa em execução |
+| Editar | Toque abre o editor da tecla; segurar pega a tecla e o próximo toque escolhe a nova posição, na mesma página ou pasta. Adiciona e remove páginas |
+| Editor | Título, emoji, cor, ícone do app, ações separadas em **Tocar**, **Toque duplo** e **Segurar** (subir e remover) e remover tecla. Remover uma tecla de pasta apaga o conteúdo |
+| Mudo | A tecla de mudo do volume ou do microfone fica destacada quando está mudo (considera a primeira ação que não é pausa) |
+| Temporizador | A tecla mostra o tempo. Tocar inicia ou pausa; segurar zera, se não houver ações de segurar. Ao terminar, o aviso **Tempo esgotado** aparece em qualquer tela e o alarme toca por até 1 minuto, até tocar em **Parar**. O alarme só é garantido com o app aberto; no iPhone, a chave de silencioso pode calar o som |
+| Cronômetro | A tecla mostra o tempo contado. Tocar inicia ou pausa; segurar zera, se não houver ações de segurar. Um temporizador ou cronômetro por tecla |
+| Gravar macro | Na escolha da ação, **Gravar macro: usar as teclas do deck**. Uma barra mostra quantas ações foram gravadas, com **Cancelar** e **Concluir**; as teclas usadas funcionam de verdade. As ações vão para a tecla que estava em edição, com as pausas entre os toques (até 5 s cada, 30 s no total, 50 ações); falta **Salvar**. Pastas, páginas, perfis, temporizador e cronômetro funcionam, mas não são gravados. Não grava o teclado nem o mouse do computador, por decisão |
+| Bloquear ou suspender | **Bloquear a tela** ou **Suspender o computador**; suspender precisa ser a última ação. O editor avisa que o celular não acorda o computador |
+| Deck vazio | **Criar deck**: começa com teclas de música, volume e microfone, com 15 posições |
+
+**Ações:** abrir aplicativo, fechar aplicativo, abrir site, atalho de teclado ou mídia, digitar texto, tocar som no computador, parar todos os sons, OBS, bloquear ou suspender, temporizador, cronômetro, volume, microfone, trocar saída de áudio, trocar microfone, pausa entre ações, pasta, próxima página, página anterior e trocar de perfil.
+
+**Texto e som:** o texto é guardado sem proteção (o editor avisa para não usar em senhas). O som é escolhido entre os arquivos mp3 e wav da pasta do usuário no computador; repetir a ação com o mesmo arquivo para o som.
+
+**Onde o perfil fica:** **No computador** (todos os aparelhos usam o mesmo, atualizado na hora) ou **Só neste aparelho**. Dá para mover em "Configurar este perfil". Sem conexão, aparece a última cópia dos perfis do computador; mudanças neles não são salvas. Se outro aparelho salvou antes, a mudança é recusada e a versão atual aparece.
+
+**Agente antigo (sem `/deck`):** perfis só no aparelho, e as teclas que agem no computador só funcionam depois de atualizar o agente.
+
+Regras completas em [spec.md](spec.md#72-deck).
 
 ---
 
@@ -82,6 +123,7 @@ Conjunto flutuante no canto inferior direito, sem fundo opaco:
 | IP:porta | Linha menor, monospace |
 | **Configurações** | Abre Pair para gerenciar hosts |
 | **+** | Abre a tela dedicada de apps fixos |
+| **Abrir deck** | Volta ao deck |
 
 **Chips de host:** removidos. Com `hosts.size > 1`, um gesto horizontal no conteúdo seleciona outro host; os pontos abaixo das ações indicam a página.
 
@@ -350,6 +392,10 @@ O identificador Android mudou de `com.controldesk.app` para `js.controldesk` em 
 
 **Ao parear:** se host novo, `DefaultButtonTemplates` cria VOL+ e MIC nos `buttons` (salvos mas **não exibidos** na grade dinâmica v1).
 
+### 8.1.1 Perfis do deck (`DeckRepositoryImpl`)
+
+Por computador: `deck_local_*.json` (perfis só do aparelho, perfil selecionado), `deck_alternated_*.json` (a vez das teclas que alternam) e `deck_shared_*.json` (cópia dos perfis do computador). Um arquivo ilegível é guardado com o sufixo `.invalid`.
+
 ### 8.2 Cache de ícones
 
 `control_desk_icon_cache_v2.json` — mapa `buttonId → base64`; o cache anterior é descartado para remover imagens corrompidas. Quando chegam ícones novos, a grade conectada é atualizada pelo WebSocket e a imagem nova substitui uma entrada antiga no cache mobile.
@@ -411,7 +457,8 @@ Build: ver [ios-setup.md](ios-setup.md).
 |------|-------|
 | Domain | `ExecuteGridButtonUseCaseTest`, etc. |
 | Android UI | `composeApp/src/androidInstrumentedTest/DeskScreenTest.kt` |
-| E2E | `e2e/maestro/launch_desk.yaml` |
+| Deck | `DeckTest`, `DeckRepositoryImplTest`, `DeckViewModelTest` |
+| E2E | Não presente neste checkout |
 
 **Contrato mínimo UI:** estado vazio com CTA; com host mockado exibe header + grade.
 
@@ -419,9 +466,10 @@ Build: ver [ios-setup.md](ios-setup.md).
 
 ## 14. Roadmap mobile (não v1)
 
-- [ ] mDNS browse — listar PCs sem IP manual
+- [x] mDNS browse — listar PCs sem IP manual
 - [ ] Pareamento QR
-- [ ] Sub-páginas: Apps · Browser · Áudio
+- [x] Páginas, pastas e perfis no deck
+- [x] Editor de teclas no deck (mover é segurar e tocar no destino)
 - [ ] Editor drag-and-drop de botões
 - [ ] Exibir VOL+/MIC templates na grade ou mixer dedicado
 - [x] Knobs rotativos de Volume e Mic na grade
@@ -435,6 +483,12 @@ Build: ver [ios-setup.md](ios-setup.md).
 | Área | Arquivo |
 |------|---------|
 | Navegação | `composeApp/.../App.kt` |
+| Deck UI | `composeApp/.../ui/deck/` |
+| Deck lógica | `composeApp/.../viewmodel/DeckViewModel.kt` |
+| Temporizador e cronômetro | `composeApp/.../viewmodel/DeckTimers.kt`; alarme em `AndroidDeckAlarm.kt` e `IosDeckAlarm.kt` |
+| Imagem da tecla | `composeApp/.../util/PicturePicker*.kt` |
+| Deck modelo | `core/domain/.../model/Deck.kt` |
+| OBS | `core/domain/.../model/Obs.kt`; `ObsFields` em `ui/deck/DeckKeyEditor.kt`; `keyStatus` em `ui/deck/DeckVisuals.kt` |
 | Desk UI | `composeApp/.../DeskScreen.kt` |
 | Pair UI | `composeApp/.../PairHostScreen.kt` |
 | Desk lógica | `composeApp/.../viewmodel/DeskViewModel.kt` |

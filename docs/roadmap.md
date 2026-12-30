@@ -7,9 +7,9 @@ O que já existe está em [feature-status.md](feature-status.md).
 A meta é um Stream Deck completo no celular, para Mac, Windows e Ubuntu. A comparação função a função e o plano em cinco etapas estão na [revisão para a 1.0](revisao-1.0.md):
 
 1. Provar a base em Windows, Ubuntu e Mac.
-2. O deck: teclas livres, páginas, pastas, perfis e editor.
-3. Ações: texto, sequências, sons, cronômetro, toque duplo e segurar.
-4. Perfil pelo app em foco, informação ao vivo, OBS, exportar e importar.
+2. O deck: teclas livres, páginas, pastas, perfis, editor e imagem própria na tecla. *Pronto no código, falta testar.*
+3. Ações: texto, sons, temporizador, cronômetro, toque duplo, segurar, alternar (inclusive entre duas saídas de áudio), ação aleatória, gravar macro (com as teclas do deck), bloquear e suspender. *Prontos no código (a sequência com pausas também), falta testar; os sons só rodaram no Mac, o texto ainda não rodou de verdade e bloquear e suspender nunca foram executados.*
+4. Perfil pelo app em foco (*pronto no código, falta testar*), OBS (*pronto no código, testado só com um OBS simulado*), informação ao vivo, botões giratórios, pedido HTTP, exportar e importar.
 5. Criptografia, iPhone, certificados e publicação.
 
 ## Depois
@@ -20,4 +20,4 @@ A meta é um Stream Deck completo no celular, para Mac, Windows e Ubuntu. A comp
 
 ## Fora de escopo atual
 
-Relay na nuvem, streaming, mouse remoto, sync entre celulares e loja de plugins.
+Relay na nuvem, transmitir a tela do computador para o celular, mouse remoto, sincronizar a tela de apps entre celulares (os perfis do deck guardados no computador já são compartilhados) e loja de plugins.

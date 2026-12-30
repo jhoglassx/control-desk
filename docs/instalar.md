@@ -35,9 +35,103 @@ Abra o app no celular, toque em **Buscar computador na mesma rede**, escolha o s
 
 O Control Desk passa a iniciar junto com o computador. Para ver a configuração ou um novo PIN, abra **Control Desk** de novo.
 
+## Montar o seu deck
+
+O deck é a tela inicial do app: uma grade de teclas que você monta como quiser.
+
+1. Toque em **Criar deck** e escolha onde guardar: **No computador** (todos os seus celulares e tablets usam o mesmo) ou **Só neste aparelho**.
+2. Toque no lápis para editar. Toque em uma tecla para escolher o que ela faz; segure uma tecla e toque em outro lugar para movê-la.
+3. No nome do perfil, no alto da tela, você cria outros perfis e escolhe quantas teclas cabem em cada página.
+
+### Tocar, tocar duas vezes e segurar
+
+Cada tecla pode fazer coisas diferentes em cada gesto. No editor da tecla, escolha **Tocar**, **Toque duplo** ou **Segurar** e adicione as ações. Uma tecla com toque duplo demora um instante para responder ao toque simples.
+
+### Temporizador
+
+Toque na tecla para começar ou pausar e segure para zerar (se você não colocou outra ação em **Segurar**). Quando o tempo acaba, aparece um aviso e o alarme toca no celular por até 1 minuto. Deixe o app aberto: com ele fechado ou em segundo plano, o alarme pode não tocar. No iPhone, a chave de silencioso pode calar o som.
+
+### Cronômetro
+
+Toque na tecla para começar ou pausar e segure para zerar (se você não colocou outra ação em **Segurar**). A contagem é feita no celular e recomeça do zero se o app for encerrado. Cada tecla pode ter um temporizador ou um cronômetro, não os dois.
+
+### Gravar uma macro
+
+Em vez de montar as ações uma a uma, você pode mostrar o que a tecla deve fazer:
+
+1. No editor da tecla, adicione uma ação e escolha **Gravar macro: usar as teclas do deck**.
+2. Use as teclas do deck na ordem desejada. **Elas funcionam de verdade no computador.**
+3. Toque em **Concluir**, confira as ações e toque em **Salvar**.
+
+As pausas entre um toque e outro são guardadas (até 5 segundos cada e 30 no total), com no máximo 50 ações. Pastas, páginas, perfis, temporizador e cronômetro funcionam durante a gravação, mas não entram na macro.
+
+A macro **não grava o teclado nem o mouse do computador**. Foi uma escolha: para isso seria preciso observar tudo o que você digita, e o Ubuntu, na configuração padrão, nem permite.
+
+### Bloquear ou suspender o computador
+
+Escolha a ação **Bloquear ou suspender** e depois **Bloquear a tela** ou **Suspender o computador**.
+
+- **O celular não acorda o computador.** Use o teclado ou o mouse dele.
+- Suspender precisa ser a última ação da tecla. O computador suspende cerca de 1 segundo depois, e um segundo pedido em menos de 10 segundos é ignorado. Ele nunca é hibernado.
+- O computador não pergunta nada. Se não puder suspender, o celular mostra o motivo, por exemplo quando o administrador não permite ou, no Mac e no Ubuntu, quando um aplicativo está impedindo.
+- Em alguns computadores com Windows, a tela apaga, e é assim que a suspensão começa neles.
+
+### Digitar um texto
+
+A tecla escreve o texto onde o cursor estiver no computador. **Não use para senhas:** o texto fica guardado sem proteção.
+
+- No Mac, é preciso a permissão de Acessibilidade (passo 3 da instalação).
+- No Windows, janelas abertas como administrador podem ignorar o texto.
+- No Ubuntu, alguns aplicativos só aceitam letras sem acento e sem emojis. O Control Desk avisa quando isso acontece.
+
+### Tocar um som
+
+O som toca no computador. Escolha um arquivo mp3 ou wav que esteja na sua pasta de usuário no computador. Toque na tecla de novo para parar, ou use a ação **Parar todos os sons**.
+
+### Controlar o OBS
+
+Uma tecla pode trocar de cena, gravar, pausar a gravação, transmitir ao vivo, silenciar um áudio, mostrar ou esconder uma fonte da cena que está no ar, ligar a câmera virtual ou salvar um replay. A tecla mostra o que está acontecendo, como a cena atual, gravando ou ao vivo.
+
+Você precisa do OBS 28 ou mais novo, no mesmo computador. No OBS, abra o menu **Ferramentas → Configurações do servidor WebSocket** e marque **Ativar servidor WebSocket**. Não é preciso digitar nada no celular: o Control Desk lê a configuração do próprio OBS, sem mudar nada. A senha não é enviada ao celular.
+
+No editor da tecla, escolha a ação **OBS: gravar, transmitir, cenas**.
+
+- O OBS precisa estar aberto.
+- Ao tocar na tecla, o OBS pode mostrar uma notificação, se os alertas estiverem ligados nessa mesma janela de configurações.
+- Para salvar um replay, inicie antes o buffer de replay no OBS.
+- Fontes dentro de grupos não funcionam.
+- Não funciona com o OBS em modo portátil no Windows, nem aberto com porta ou senha definidas por linha de comando.
+- Em **Gravar** e **Transmitir**, o OBS pode aceitar o pedido e falhar depois. Confira se a tecla mostra que começou.
+
+### Sortear uma ação
+
+Com duas ou mais ações no mesmo toque, ligue **Sortear uma ação** no editor da tecla. Cada toque faz só uma delas, escolhida ao acaso; a mesma pode sair duas vezes seguidas. As pausas ficam de fora.
+
+### Alternar a cada toque
+
+Serve para uma tecla fazer uma coisa em um toque e outra no próximo, por exemplo trocar entre o fone e a caixa de som. No editor da tecla, ligue **Alternar a cada toque**. Na aba **2ª vez**, escolha as ações, o título, a imagem e a cor da segunda vez.
+
+A tecla só muda de vez quando o toque funciona. Ela não confere como o computador está: se você trocar algo direto no computador, ou usar outro celular, a tecla pode mostrar a vez errada.
+
+### Colocar uma imagem na tecla
+
+No editor da tecla, toque em **Usar uma imagem** e escolha uma foto do celular. O app só vê a foto escolhida. Ela é recortada em formato quadrado e não tem animação.
+
+### Perfil que acompanha o aplicativo
+
+No nome do perfil, toque em **Configurar este perfil** e, em **Aparecer junto com um aplicativo**, escolha o aplicativo. Quando você usar esse aplicativo no computador, o perfil aparece no celular. Nos outros aplicativos, volta o último perfil que você escolheu.
+
+- O celular precisa estar conectado ao computador.
+- O perfil não troca enquanto você está editando, nem quando nenhum aplicativo está em uso (por exemplo, na área de trabalho).
+- No Windows, escolha o aplicativo na lista **Abertos agora**, com ele aberto. É a forma mais segura de funcionar.
+
+Se o app pedir para atualizar o Control Desk no computador, atualize: versões antigas não guardam os perfis nem executam as teclas.
+
 ## Atualizar
 
 Quando sair uma versão nova, a página de configuração abre sozinha. Clique em **Atualizar agora**. O Windows pede confirmação e o Ubuntu pede sua senha. Os celulares continuam conectados.
+
+No Ubuntu, depois da atualização que traz o **Digitar texto**, saia da sessão e entre de novo uma vez.
 
 ## Remover
 

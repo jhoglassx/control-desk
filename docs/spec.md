@@ -10,7 +10,7 @@ Documento de referência para reimplementação do zero. Descreve **o que** o pr
 
 | Componente | Função |
 |------------|--------|
-| **App mobile** (`composeApp`) | UI Compose Multiplatform — grade de apps, volume, mic, pareamento |
+| **App mobile** (`composeApp`) | UI Compose Multiplatform — deck, grade de apps, volume, mic, pareamento |
 | **Agente** (`desktop-agent`) | Servidor HTTP/WebSocket local em Rust + integração com cada sistema |
 | **Core** (`core/domain`, `protocol`, `data`) | Use cases, DTOs, gateway HTTP, persistência JSON |
 
@@ -45,7 +45,7 @@ Uso, permissões, variáveis e pacotes estão no [README do agente](../desktop-a
 1. Todas as funções existem em macOS, Windows e Linux/Ubuntu; diferenças só quando o sistema ou o driver não permite.
 2. Uma instância por porta (`8741` por padrão), anunciada em `_controldesk._tcp`. Falha no mDNS não impede o agente de rodar.
 3. A página local mostra PIN, endereços, permissões, aparelhos conectados e início automático.
-4. Dados em `~/.control-desk/`: `paired.json` (tokens como hash) e `agent-native.log`. Títulos de janelas, caminhos, PIN e tokens não vão para o log.
+4. Dados em `~/.control-desk/`: `paired.json` (tokens como hash), `deck.json` (perfis do deck) e `agent-native.log`. Títulos de janelas, caminhos, PIN e tokens não vão para o log.
 
 ---
 
@@ -126,7 +126,7 @@ Uso, permissões, variáveis e pacotes estão no [README do agente](../desktop-a
 | GET | `/apps/installed` | Bearer | Apps instalados, com ícone |
 | POST | `/apps/launch` | Bearer | Abrir app/projeto ou focar janela |
 | POST | `/apps/close` | Bearer | Fechar a janela ou encerrar o app |
-| POST | `/files/browse` | Bearer | Navegar pelas pastas do usuário |
+| POST | `/files/browse` | Bearer | Navegar pelas pastas do usuário; `extensions` (opcional) filtra os arquivos |
 | POST | `/browser/open` | Bearer | Abrir URL `http`/`https` |
 | POST | `/browser/close` | Bearer | Fechar navegador |
 | POST | `/browser/tabs/switch` | Bearer | Próxima, anterior ou aba visível pelo título |
@@ -134,6 +134,10 @@ Uso, permissões, variáveis e pacotes estão no [README do agente](../desktop-a
 | POST | `/system/volume` | Bearer | Ajustar volume |
 | POST | `/system/mic` | Bearer | Ajustar microfone |
 | POST | `/input/hotkey` | Bearer | Atalho de teclado ou tecla de mídia (`{"keys":"primary+shift+m"}`) |
+| GET | `/deck` | Bearer | Perfis guardados no computador: `{revision, profiles}` |
+| PUT | `/deck` | Bearer | Substitui os perfis; `409` se a `revision` já mudou; até 16 MiB |
+| POST | `/deck/run` | Bearer | Executa em ordem as ações de uma tecla |
+| GET | `/obs` | Bearer | Cenas, fontes, áudios e estado do OBS; falha com o motivo se ele não puder ser alcançado |
 | GET | `/devices` | Bearer | Catálogo de dispositivos |
 | POST | `/devices/actions` | Bearer | Ação confirmada em um dispositivo |
 | GET | `/setup`, `/setup/health`, `/setup/devices`, `/setup/paired` | Local | Estado, PIN, diagnóstico e aparelhos |
@@ -152,6 +156,14 @@ Ver `core/protocol/.../AgentDtos.kt`.
 **VolumeRequest:** `level?`, `delta?`, `mute?`
 
 **MicRequest:** `mute?`, `toggle` (default `false`), `level?`
+
+**DeckDocument:** `revision`, `profiles` (formato definido pelo app)
+
+**DeckRunRequest:** `actions[]` com `type`, `value`, `extra`
+
+**BrowseRequest:** `path?`, `extensions?`
+
+O `/health` anuncia os recursos `deck`, `text`, `sounds`, `obs` e `system` em `features`. Pelo WebSocket, a mensagem `deck` leva `deckRevision` e avisa que os perfis mudaram, e a mensagem `obs` leva o estado do OBS (vazio quando ele fecha).
 
 **RunningAppInfo:** `name`, `appName`, `windowTitle`, `windowIndex`, `axWindowIndex`, `windowNumber`, `iconBase64`, `isActive`, `isVisible`, `browserWindowIndex`, `isBrowserTab`, `monitorIndex`, `isDockPinned`
 
@@ -178,9 +190,10 @@ Resumo:
 
 | Área | Regra principal |
 |------|-----------------|
-| **Navegação** | Desk (padrão) ↔ Pair; após parear → `refreshHosts()` |
+| **Navegação** | Deck (padrão) ↔ Apps (Desk) ↔ Pair; após parear → `refreshHosts()` |
+| **Deck** | Teclas do usuário em páginas, pastas e perfis; ver [7.2](#72-deck) |
 | **Desk vazio** | CTA "Parear computador" |
-| **Desk ativo** | Topbar + grade de tiles (Volume, Mic, apps) |
+| **Desk (apps)** | Topbar + grade de tiles (Volume, Mic, apps) |
 | **Pair** | Nome, IP, porta, PIN; defaults `10.0.2.2` / `8741` |
 | **Sincronização** | WebSocket preferencial; fallback HTTP apps 150 ms / áudio 300 ms; burst 80 ms |
 | **Clique app** | Foco otimista + `REMOTE_LAUNCH` ou `REMOTE_BROWSER_TAB` |
@@ -198,6 +211,34 @@ Todas as ações do usuário (tocar app, volume, mic) devem ter **feedback visua
 
 Documento completo: **[interaction-rules.md](interaction-rules.md)**.
 
+## 7.2 Deck
+
+| Regra | Detalhe |
+|-------|---------|
+| Tamanho | 6, 8, 15, 24 ou 32 teclas por página; deitado, linhas e colunas se invertem. Teclas que não cabem ficam guardadas |
+| Organização | Perfis com páginas e pastas (uma pasta pode ter outras). A última página principal não pode ser removida |
+| Tecla | Título, cor, emoji ou ícone do app e ações em ordem, separadas para tocar, tocar duas vezes e segurar. Só teclas com toque duplo esperam o segundo toque |
+| Alternar | Opcional no toque: a segunda vez tem ações, título, emoji ou imagem e cor próprios, e as duas vezes precisam de ação. A tecla só troca de vez se o toque funcionou. Toque duplo e segurar não mudam. Cada celular guarda a vez de cada tecla, sem ler o estado do computador |
+| Ação aleatória | Opcional por gesto com duas ou mais ações (**Sortear uma ação**): cada toque faz só uma, sorteada; pausas não entram no sorteio e a mesma pode sair duas vezes seguidas |
+| Imagem própria | Escolhida no seletor de fotos do sistema, sem acesso às outras; recortada em quadrado de 192 px, sem animação, guardada no perfil |
+| Perfil que acompanha o app | Um perfil pode ser ligado a aplicativos (pelo caminho ou, sem igual, pelo nome). Aparece quando um deles está em uso; em outros, volta o último perfil escolhido pelo usuário. Não muda durante a edição ou com uma caixa de configuração aberta, nem quando nenhuma janela de app está em uso. Precisa da conexão WebSocket |
+| Ações no computador | `open`, `close`, `website`, `keys`, `text`, `sound`, `stop_sounds`, `volume`, `mic`, `output`, `input`, `obs`, `system`, `delay` |
+| Ações no celular | `folder`, `next_page`, `previous_page`, `profile`, `timer`, `stopwatch`; rodam depois das do computador, e só se elas derem certo |
+| Limites | Por gesto: até 50 ações e 30 segundos de pausas somadas |
+| Temporizador | De 1 segundo a 24 horas; um temporizador ou cronômetro por tecla. Roda no celular: tocar inicia ou pausa; segurar zera, se a tecla não tiver ações de segurar. Continua ao trocar de página, perfil ou computador; remover ou mudar o tempo zera. Ao terminar, aviso em qualquer tela e alarme de até 1 minuto, garantido só com o app aberto (no iPhone, a chave de silencioso pode calar o som) |
+| Cronômetro | `stopwatch`: conta no celular; tocar inicia ou pausa, segurar zera, se a tecla não tiver ações de segurar. Continua ao trocar de página, perfil ou computador; remover a ação zera |
+| Gravar macro | Na escolha da ação, **Gravar macro: usar as teclas do deck**. As teclas usadas executam de verdade; **Concluir** acrescenta à tecla editada o que o computador executou com sucesso, com as pausas entre os toques (até 5 s cada), dentro dos limites por gesto. Pastas, páginas, perfis, temporizador e cronômetro funcionam, mas não são gravados. O teclado e o mouse do computador não são gravados, por decisão: o Ubuntu com Wayland não permite e isso exigiria observar tudo o que se digita |
+| Bloquear ou suspender | `system` com `lock` ou `sleep`. `sleep` é a última ação no computador; o celular recebe a resposta e o computador suspende 1 s depois; repetição em menos de 10 s é ignorada; nunca hiberna. Nada é perguntado ao usuário. Recusado com mensagem se o computador não oferece ou o administrador não permite suspender e, no macOS e no Ubuntu, se um app está impedindo. No Windows com Modern Standby, apaga a tela, o que inicia o modo de espera. O celular não acorda o computador |
+| Texto | `text`: até 2.000 caracteres, na janela em foco; nova linha é Enter. Guardado sem proteção: não serve para senhas. Limites por sistema no [README do agente](../desktop-agent/README.md#permissões) |
+| Som | `sound`: mp3 ou wav dentro da pasta do usuário no computador; o mesmo arquivo de novo para; até 8 ao mesmo tempo. `stop_sounds` para todos |
+| OBS | `obs`: trocar de cena, gravar, pausar a gravação, transmitir, silenciar um áudio, mostrar ou esconder uma fonte da cena no ar, câmera virtual e salvar replay (o buffer de replay precisa estar iniciado no OBS). Exige OBS 28 ou mais novo, aberto, com o servidor WebSocket ativado. O agente lê porta e senha da configuração do próprio OBS, sem alterá-la, e conecta só ao mesmo computador; a senha não vai para o celular nem para o log. As teclas mostram o estado ao vivo, que depende da conexão WebSocket. Fontes dentro de grupos, modo portátil no Windows e porta ou senha por linha de comando não são suportados. Gravar e transmitir dão certo quando o OBS aceita o pedido; uma falha posterior só aparece no estado da tecla |
+| Validação | O agente confere todas as ações antes de começar; uma inválida não deixa a tecla pela metade. Na execução, para na primeira falha |
+| Fechar app | Encerra o app com todas as janelas; Finder e Explorer são preservados |
+| Onde fica | No computador ou só no aparelho; dá para mover. O perfil só sai do lugar antigo depois de salvo no novo |
+| Conflito | Quem salva sobre uma versão antiga recebe `409`, vê a versão do computador e tenta de novo |
+| Sem conexão | Mostra a cópia guardada dos perfis do computador; mudanças neles não são salvas |
+| Agente sem `/deck` | Perfis só no aparelho; as ações no computador não funcionam até atualizar o agente |
+
 ## 8. Persistência
 
 ### 8.1 Hosts pareados
@@ -213,7 +254,14 @@ Documento completo: **[interaction-rules.md](interaction-rules.md)**.
 
 `control_desk_icon_cache_v2.json` (mesmos diretórios por plataforma).
 
-### 8.3 Tokens do agente
+### 8.3 Perfis do deck
+
+| Onde | Arquivo |
+|------|---------|
+| App | `deck_local_<computador>.json` (perfis do aparelho, perfil escolhido), `deck_alternated_<computador>.json` (a vez das teclas que alternam) e `deck_shared_<computador>.json` (cópia) |
+| Agente | `~/.control-desk/deck.json`; se estiver ilegível, é preservado como `deck.invalid.json` |
+
+### 8.4 Tokens do agente
 
 `~/.control-desk/paired.json` — somente o hash de cada token, com acesso restrito ao usuário.
 
@@ -247,8 +295,8 @@ Documento completo: **[interaction-rules.md](interaction-rules.md)**.
 
 - Relay/nuvem/VPN integrada
 - SSH fallback
-- Sync de layouts entre celulares
-- Wake-on-LAN, mouse remoto, streaming
+- Sync da grade de apps entre celulares (perfis do deck no computador já são compartilhados)
+- Wake-on-LAN, mouse remoto, transmitir a tela do computador para o celular
 - HTTPS na LAN (roadmap v1.1+)
 - Loja de plugins
 

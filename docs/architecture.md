@@ -35,6 +35,10 @@ As regras do agente são únicas (`src/agent.rs`); cada sistema implementa as me
 | Windows | Win32 | Core Audio | PnP e DirectShow |
 | Linux | X11 ou extensão do GNOME em Wayland | `pactl` | V4L2 |
 
+O OBS é controlado por `src/obs.rs`, igual nos três sistemas: o agente lê porta e senha na configuração do OBS e conecta, só no próprio computador, ao servidor WebSocket dele. O estado é consultado enquanto há celular conectado.
+
+Bloquear e suspender são o passo `system` (`lock` ou `sleep`) de `/deck/run`, com o recurso `system` em `/health`. Cada `src/platform/*.rs` implementa `lock`, `check_suspend` e `suspend`; a suspensão sai 1 s depois da resposta (`suspend_soon` em `src/agent.rs`). Já o temporizador, o cronômetro e a gravação de macro ficam só no app. Detalhes no [README do agente](../desktop-agent/README.md#bloquear-e-suspender).
+
 O mobile projeta as janelas sobre launchers persistentes por aplicativo; títulos e monitores aparecem na seleção. IDs de janela identificam comandos; IDs de launcher identificam ordem e tamanho. Consulte [a revisão de identidade](shortcut-identity-review.md).
 
 Android tem launcher próprio e modo painel. O PIN administrativo fixo `8741` abre as configurações nesse modo; ele é distinto do PIN de seis dígitos do agente e não constitui autenticação do protocolo. iOS contém fontes Swift e `Info.plist`, sem `.xcodeproj` ou `.xcworkspace` no repositório; consulte [ios-setup.md](ios-setup.md).
@@ -51,7 +55,7 @@ HTTP/WS são usados sem TLS. O PIN expira em 10 minutos e vale para um aparelho;
 
 ## WebSocket
 
-Contrato: `core/protocol/.../AgentWsMessages.kt`. Autenticação é validada ao abrir a sessão. Snapshots iniciais: `apps` e `audio`.
+Contrato: `core/protocol/.../AgentWsMessages.kt`. Autenticação é validada ao abrir a sessão. Snapshots iniciais: `apps`, `audio` e, se o OBS estiver ao alcance, `obs`.
 
 | Mensagem do cliente | Payload |
 |---|---|
@@ -59,9 +63,9 @@ Contrato: `core/protocol/.../AgentWsMessages.kt`. Autenticação é validada ao 
 | `switch_tab` | `tab` |
 | `volume` / `mic` | `volume` / `mic` |
 
-O agente também aceita `ping`, `request_apps`, `browser_open`, `browser_close` e `hotkey`, que o app ainda não envia por WebSocket. O servidor envia `apps`, `audio`, `health`, `ack`, `error` e `pong`.
+O agente também aceita `ping`, `request_apps`, `browser_open`, `browser_close` e `hotkey`, que o app ainda não envia por WebSocket. O servidor envia `apps`, `audio`, `deck`, `obs`, `health`, `ack`, `error` e `pong`. `deck` avisa que os perfis mudaram; `obs` leva o estado do OBS, vazio quando ele fecha.
 
-Cliente: reconexão após 500 ms; timeout de comando de 2.500 ms. Estado `Connected` é definido após o handshake, antes de receber o snapshot autenticado. Respostas de erro falham o comando; pendências são limpas em todos os caminhos de conclusão.
+Cliente: reconexão após 500 ms; timeout de comando de 2.500 ms (10 s para abrir e fechar apps). Estado `Connected` é definido após o handshake, antes de receber o snapshot autenticado. Respostas de erro falham o comando; pendências são limpas em todos os caminhos de conclusão.
 
 ## Dados e operação
 
