@@ -4,29 +4,26 @@ Agente do Control Desk para macOS, Windows e Linux/Ubuntu, com as mesmas funçõ
 
 ## Funções por sistema
 
-✅ testado em execução · 🔨 implementado e compilado, ainda não testado em máquina real · ➖ impossível no sistema
+✅ testado em execução · 🔨 implementado e compilado, ainda não testado em máquina real
 
 | Função | macOS | Windows | Ubuntu |
 |---|---|---|---|
 | Pareamento, HTTP e WebSocket | ✅ | 🔨 | 🔨 |
-| Apps abertos, fixados e instalados, com ícones | ✅ | 🔨 | 🔨 |
-| Listar, focar e fechar janelas | 🔨 | ✅ no CI | ✅ no CI no X11, 🔨 GNOME/Wayland |
+| Apps abertos e instalados, com ícones, e app em uso | ✅ | 🔨 | 🔨 |
+| Focar e fechar um aplicativo | 🔨 | ✅ no CI | ✅ no CI no X11, 🔨 GNOME/Wayland |
 | Abrir app, projeto ou endereço | 🔨 | 🔨 | 🔨 |
 | Volume, microfone e dispositivo padrão | ✅ leitura e volume, 🔨 restante | 🔨 | 🔨 |
 | Atalhos de teclado e teclas de mídia | 🔨 | 🔨 | 🔨 |
 | Deck: perfis guardados e teclas com várias ações | 🔨 | 🔨 | 🔨 |
 | Digitar texto | 🔨 | 🔨 | 🔨 |
 | Tocar sons (mp3 e wav) e parar | 🔨 | 🔨 | 🔨 |
+| Enviar pedido HTTP | ✅ com servidor de teste local | 🔨 | 🔨 |
 | OBS Studio (só testado com um OBS simulado) | 🔨 | 🔨 | 🔨 |
 | Bloquear a tela e suspender (nunca executados de verdade) | 🔨 | 🔨 | 🔨 |
-| Câmera: foco, exposição, balanço de branco | 🔨 | 🔨 | 🔨 com `v4l-utils` |
-| Câmera: ligar e desligar | ➖ | 🔨 com confirmação na tela | 🔨 se o driver permitir |
 | Iniciar com o computador | 🔨 | 🔨 | 🔨 |
 | Atualização com um clique | ✅ troca do app, 🔨 download de versão publicada | 🔨 | 🔨 |
 
-Os modos de câmera dependem do que cada câmera e driver oferecem. Os atalhos de teclado são usados pelas teclas do deck (`POST /deck/run`) e também aceitos em `POST /input/hotkey` ou na mensagem `hotkey`.
-
-Os testes de `tests/live.rs` abrem, focam e fecham janelas reais. O workflow `desktop-agent` os executa no Windows, no X11 e no GNOME/Wayland. Nas execuções no GitHub, ainda sem o deck e suas ações, eles passaram no Windows e no X11; no GNOME/Wayland passaram uma vez e falharam outra, ao focar uma janela, e a correção escrita ainda não foi confirmada. Os testes do macOS também passaram, e os instaladores do Windows e do Ubuntu foram instalados e abertos lá (o do Windows também atualizou por cima de si mesmo). O código atual para Windows e Linux só foi conferido pelo compilador; no Mac passam os 24 testes de unidade e os 17 de integração (um teste, que precisa de uma imagem de disco, fica ignorado). O teste que digita texto em uma janela real ainda não rodou. No deck, os testes automáticos passam, e ele foi usado de verdade só com o agente no Mac.
+Os testes de `tests/live.rs` abrem, focam e fecham janelas reais. O workflow `desktop-agent` os executa no Windows, no X11 e no GNOME/Wayland. No GitHub, já com o deck das etapas anteriores, eles passaram no Windows e no X11; no GNOME/Wayland, antes do deck, passaram uma vez e falharam outra, ao focar uma janela, e com a correção passaram de novo. Os testes do macOS também passaram, e os instaladores do Windows e do Ubuntu foram instalados e abertos lá (o do Windows também atualizou por cima de si mesmo). O código desta última etapa para Windows e Linux só foi conferido pelo compilador; no Mac passam os 29 testes de unidade e os 17 de integração (um teste, que precisa de uma imagem de disco, fica ignorado). O teste que digita texto em uma janela real passou no Windows e no X11, pelo GitHub. No resto do deck, os testes automáticos passam, e ele foi usado com o app só com o agente no Mac.
 
 ## Deck
 
@@ -35,7 +32,19 @@ Os testes de `tests/live.rs` abrem, focam e fecham janelas reais. O workflow `de
 - `text` digita até 2.000 caracteres na janela em foco; nova linha é Enter. O texto fica guardado sem proteção em `deck.json`: não serve para senhas.
 - `sound` toca um mp3 ou wav que esteja na pasta do usuário; o mesmo arquivo de novo para, e até 8 tocam juntos. `stop_sounds` para todos. No Ubuntu, mp3 usa o `mpg123` (instalado pelo `.deb`) e wav o `paplay`.
 - `POST /files/browse` aceita `extensions` (opcional) para listar só esses arquivos, além das pastas.
-- O agente anuncia os recursos `deck`, `text`, `sounds`, `obs` e `system` em `/health`. Os perfis podem somar até 16 MiB.
+- O agente anuncia os recursos `deck`, `text`, `sounds`, `obs`, `system`, `http` e `identify` em `/health`. Os perfis podem somar até 16 MiB.
+
+## Pedido HTTP
+
+O passo `http` de `/deck/run` leva o endereço em `value` e, em `extra`, um JSON com `method`, `headers` (linhas `Nome: valor`) e `body`; `extra` vazio é um GET simples.
+
+- GET, POST, PUT, PATCH e DELETE; endereço `http` ou `https` de até 2.000 caracteres; até 20 cabeçalhos e 16 KB de conteúdo.
+- Sem `Content-Type`, o agente usa `application/json` quando o conteúdo é JSON e texto simples nos outros casos.
+- Limite de 10 s. Só resposta 2xx é sucesso; o corpo da resposta é descartado.
+- Redirecionamentos não são seguidos, para não entregar chaves a outro endereço: a tecla mostra erro, mesmo que o serviço já tenha agido.
+- Usa o curl do sistema (o `.deb` depende dele). Os dados vão pela entrada padrão: nada secreto aparece na linha de comando, no log ou nas mensagens de erro.
+- Endereço e chaves ficam sem proteção em `deck.json`.
+- Testado com um servidor local no Mac; nunca com um serviço de casa inteligente de verdade.
 
 ## Bloquear e suspender
 
@@ -93,6 +102,7 @@ Sem certificado, o Mac bloqueia a primeira abertura e pede Acessibilidade de nov
 ## Segurança
 
 - A configuração só responde ao próprio computador, com verificação de `Host` e `Origin`.
+- `POST /identify` deixa o celular reconhecer o computador quando o endereço muda, antes de enviar o token. O celular manda um código aleatório e recebe uma prova (HMAC-SHA256) para cada aparelho pareado. Não protege contra alguém na mesma rede que repasse as mensagens ao computador verdadeiro.
 - O PIN vale 10 minutos e para um único aparelho. Tokens são guardados como hash e podem ser removidos um a um.
 - Atualizações vêm só das versões deste repositório, por HTTPS e com SHA-256 conferido, e só são instaladas após o clique no computador.
 - Celulares já pareados com o agente antigo são importados na primeira execução.

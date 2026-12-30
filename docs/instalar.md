@@ -31,9 +31,17 @@ Se aparecer “O Windows protegeu o computador”, clique em **Mais informaçõe
 
 ## Conectar o celular
 
-Abra o app no celular, toque em **Buscar computador na mesma rede**, escolha o seu e digite o PIN da página.
+Abra o app no celular, toque em **Conectar computador**, depois em **Buscar computador na mesma rede**, escolha o seu e digite o PIN da página.
 
 O Control Desk passa a iniciar junto com o computador. Para ver a configuração ou um novo PIN, abra **Control Desk** de novo.
+
+No Android, depois do primeiro computador, o botão **Configurações** pede um PIN do próprio aparelho. O inicial é **8741**.
+
+### Se o celular perder o computador
+
+Quando o computador não responde por uns 4 segundos, o deck mostra **“Sem conexão com \<nome>. Procurando na rede…”**. Se o computador mudou de endereço, o app o encontra, reconecta sozinho e os seus decks continuam. Confira se o computador está ligado, com o Control Desk aberto e na mesma rede.
+
+Isso precisa da versão nova do Control Desk no computador (2.x). Com uma versão antiga, conecte de novo com o PIN.
 
 ## Montar o seu deck
 
@@ -41,7 +49,7 @@ O deck é a tela inicial do app: uma grade de teclas que você monta como quiser
 
 1. Toque em **Criar deck** e escolha onde guardar: **No computador** (todos os seus celulares e tablets usam o mesmo) ou **Só neste aparelho**.
 2. Toque no lápis para editar. Toque em uma tecla para escolher o que ela faz; segure uma tecla e toque em outro lugar para movê-la.
-3. No nome do perfil, no alto da tela, você cria outros perfis e escolhe quantas teclas cabem em cada página.
+3. No nome do perfil, no alto da tela, você cria outros perfis. Em **Configurar este perfil** você escolhe quantas teclas cabem em cada página: um dos tamanhos prontos, ou de 1 a 6 colunas e de 1 a 10 linhas (contadas com o aparelho em pé). As teclas continuam na mesma ordem; as que não couberem voltam quando você aumentar. Com o aparelho deitado, a grade gira quando isso deixa as teclas maiores.
 
 ### Tocar, tocar duas vezes e segurar
 
@@ -88,6 +96,33 @@ A tecla escreve o texto onde o cursor estiver no computador. **Não use para sen
 
 O som toca no computador. Escolha um arquivo mp3 ou wav que esteja na sua pasta de usuário no computador. Toque na tecla de novo para parar, ou use a ação **Parar todos os sons**.
 
+### Enviar um pedido para a casa inteligente
+
+A ação **Enviar pedido HTTP** manda um aviso para um endereço, por exemplo para acender uma luz. Quem envia é o **computador**, não o celular.
+
+Um exemplo com o Home Assistant: crie lá uma automação que comece por um “Webhook” e acenda a luz. Depois, no editor da tecla:
+
+1. Escolha **Enviar pedido HTTP**.
+2. Em **Endereço**, escreva algo como `http://endereco-da-sua-casa:8123/api/webhook/nome`, trocando pelo endereço da sua casa e pelo nome do webhook.
+3. Marque **POST** e salve.
+
+- Os tipos são GET, POST, PUT, PATCH e DELETE. Cabeçalhos (até 20) e conteúdo (até 16 KB) são opcionais.
+- A tecla só dá certo se o endereço responder que aceitou, em até 10 segundos. Alguns serviços aceitam mesmo com o nome errado: confira se a luz mudou.
+- Se o endereço mandar para outro lugar (redirecionamento), o Control Desk não vai atrás e mostra um erro, mesmo que o serviço já tenha agido. Use o endereço final.
+- Endereços e chaves ficam guardados sem proteção. **Não envie a ninguém um perfil exportado que tenha chaves ou endereços secretos.**
+
+Isso ainda não foi testado com um serviço de casa inteligente de verdade.
+
+### Copiar, exportar e importar perfis
+
+- **Duplicar:** em **Configurar este perfil**, toque em **Duplicar perfil**.
+- **Exportar:** em **Configurar este perfil**, toque em **Exportar perfil** e escolha onde salvar o arquivo (`nome.controldesk.json`).
+- **Importar:** no menu de perfis, ou no deck vazio, toque em **Importar perfil**, escolha o arquivo, confirme e diga onde guardar. Só importe de quem você confia: as teclas podem abrir programas, digitar e enviar pedidos.
+
+O arquivo leva **tudo**, sem proteção: textos, endereços, imagens e chaves de pedidos HTTP. Ele pode ter até 16 MB.
+
+A cópia e o perfil importado são independentes do original. Se o nome já existir, ganha um número ou “(cópia)”. O aplicativo que o perfil acompanha só vai junto se nenhum outro perfil já o usar. Em outro computador, confira as teclas que abrem aplicativos, tocam sons ou trocam de perfil.
+
 ### Controlar o OBS
 
 Uma tecla pode trocar de cena, gravar, pausar a gravação, transmitir ao vivo, silenciar um áudio, mostrar ou esconder uma fonte da cena que está no ar, ligar a câmera virtual ou salvar um replay. A tecla mostra o que está acontecendo, como a cena atual, gravando ou ao vivo.
@@ -109,7 +144,7 @@ Com duas ou mais ações no mesmo toque, ligue **Sortear uma ação** no editor 
 
 ### Alternar a cada toque
 
-Serve para uma tecla fazer uma coisa em um toque e outra no próximo, por exemplo trocar entre o fone e a caixa de som. No editor da tecla, ligue **Alternar a cada toque**. Na aba **2ª vez**, escolha as ações, o título, a imagem e a cor da segunda vez.
+Serve para uma tecla fazer uma coisa em um toque e outra no próximo, por exemplo trocar entre o fone e a caixa de som. No editor da tecla, ligue **Alternar a cada toque**. Em **2ª vez**, escolha as ações, o título, a imagem e a cor da segunda vez.
 
 A tecla só muda de vez quando o toque funciona. Ela não confere como o computador está: se você trocar algo direto no computador, ou usar outro celular, a tecla pode mostrar a vez errada.
 
