@@ -25,10 +25,7 @@ const MAX_BODY: usize = 256 * 1024;
 /// Every profile travels together and keys carry their own pictures.
 const MAX_DECK: usize = 16 * 1024 * 1024;
 /// Portable features a phone may offer for this computer.
-const FEATURES: [&str; 14] = [
-    "apps", "windows", "pinned", "files", "browser", "audio", "devices", "hotkeys", "deck", "text", "sounds", "obs",
-    "system", "http",
-];
+const FEATURES: [&str; 10] = ["apps", "files", "audio", "devices", "deck", "text", "sounds", "obs", "system", "http"];
 
 #[derive(Clone)]
 pub struct Context {
@@ -79,14 +76,11 @@ pub fn router(context: Context) -> Router {
     let setup = Router::new()
         .route("/", get(|| async { Html(SETTINGS_PAGE) }))
         .route("/setup", get(setup_info))
-        .route("/setup/health", get(setup_info))
-        .route("/setup/devices", get(devices))
         .route("/setup/paired", get(|State(c): State<Context>| async move { ok(paired_view(&c)) }))
         .route("/setup/new-pin", post(new_pin))
         .route("/setup/revoke", post(revoke_one))
         .route("/setup/revoke-tokens", post(revoke_all))
         .route("/setup/window-access", post(window_access))
-        .route("/setup/camera-access", post(camera_access))
         .route("/setup/autostart", post(autostart))
         .route("/setup/update", post(install_update))
         .route("/setup/update/check", post(check_update))
@@ -94,19 +88,8 @@ pub fn router(context: Context) -> Router {
         .layer(from_fn(local_only));
     let phone = Router::new()
         .route("/devices", get(devices))
-        .route("/devices/actions", post(device_action))
         .route("/apps/installed", get(installed))
-        .route("/apps/running", get(running))
-        .route("/apps/launch", post(launch))
-        .route("/apps/close", post(close))
         .route("/files/browse", post(browse))
-        .route("/browser/open", post(browser_open))
-        .route("/browser/close", post(browser_close))
-        .route("/browser/tabs/switch", post(tab))
-        .route("/system/audio", get(audio))
-        .route("/system/volume", post(volume))
-        .route("/system/mic", post(mic))
-        .route("/input/hotkey", post(hotkey))
         .route("/deck", get(deck).put(save_deck).layer(DefaultBodyLimit::max(MAX_DECK)))
         .route("/deck/run", post(run_deck))
         .route("/obs", get(obs))
@@ -160,7 +143,7 @@ async fn paired_only(State(context): State<Context>, request: Request, next: Nex
 async fn health(State(c): State<Context>) -> Reply {
     let mut value = json!({
         "ok": true, "version": VERSION, "os": c.agent.platform().os_name(),
-        "windowListerVersion": 26, "deviceCatalogVersion": 1, "features": FEATURES,
+        "windowListerVersion": 26, "features": FEATURES,
     });
     if let Some(access) = blocking(move || Ok(c.agent.platform().window_access())).await? {
         value["accessibilityEnabled"] = access.into();
@@ -241,15 +224,6 @@ async fn window_access(State(c): State<Context>) -> Reply {
     ok(json!({ "ok": true, "message": message }))
 }
 
-async fn camera_access(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: DeviceActionRequest = body(&raw)?;
-    if request.action != "REQUEST_CAMERA_ACCESS" {
-        return Err(Failure(StatusCode::BAD_REQUEST, "Esta rota apenas solicita autorização de câmera.".into()));
-    }
-    let device = blocking(move || c.agent.device_action(&request)).await?;
-    ok(json!({ "device": device, "confirmed": true }))
-}
-
 #[derive(serde::Deserialize)]
 struct AutostartRequest {
     enabled: bool,
@@ -287,20 +261,8 @@ async fn devices(State(c): State<Context>) -> Reply {
     ok(blocking(move || Ok(c.agent.devices())).await?)
 }
 
-async fn device_action(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: DeviceActionRequest = body(&raw)?;
-    let device = blocking(move || c.agent.device_action(&request)).await?;
-    ok(json!({ "device": device, "confirmed": true }))
-}
-
 async fn installed(State(c): State<Context>) -> Reply {
     let apps = blocking(move || Ok(c.agent.installed())).await?;
-    ok(json!({ "apps": apps }))
-}
-
-async fn running(State(c): State<Context>, Query(query): Query<HashMap<String, String>>) -> Reply {
-    let icons = query.get("icons").is_some_and(|v| v == "1");
-    let apps = blocking(move || c.agent.running(icons)).await?;
     ok(json!({ "apps": apps }))
 }
 
@@ -315,64 +277,6 @@ async fn browse(State(c): State<Context>, raw: Bytes) -> Reply {
     let request: BrowseRequest = body(&raw)?;
     let extensions = request.extensions.unwrap_or_default();
     ok(blocking(move || files::browse(c.agent.home(), request.path.as_deref(), &extensions)).await?)
-}
-
-/// Runs a command and answers with the state that follows it.
-async fn apps_after(c: Context, work: impl FnOnce(&Agent) -> Result<()> + Send + 'static) -> Reply {
-    let apps = blocking(move || {
-        work(&c.agent)?;
-        c.agent.running(false)
-    });
-    ok(json!({ "ok": true, "apps": apps.await? }))
-}
-
-async fn acknowledge(c: Context, work: impl FnOnce(&Agent) -> Result<()> + Send + 'static) -> Reply {
-    blocking(move || work(&c.agent)).await?;
-    ok(json!({ "ok": true, "apps": [] }))
-}
-
-async fn launch(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: LaunchRequest = body(&raw)?;
-    apps_after(c, move |a| a.launch(&request)).await
-}
-
-async fn close(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: CloseRequest = body(&raw)?;
-    apps_after(c, move |a| a.close(&request)).await
-}
-
-async fn tab(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: TabRequest = body(&raw)?;
-    apps_after(c, move |a| a.switch_tab(&request)).await
-}
-
-async fn browser_open(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: BrowserOpenRequest = body(&raw)?;
-    acknowledge(c, move |a| a.open_url(&request)).await
-}
-
-async fn browser_close(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: BrowserCloseRequest = body(&raw)?;
-    acknowledge(c, move |a| a.close_browser(&request)).await
-}
-
-async fn audio(State(c): State<Context>) -> Reply {
-    ok(blocking(move || c.agent.audio()).await?)
-}
-
-async fn volume(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: VolumeRequest = body(&raw)?;
-    acknowledge(c, move |a| a.set_volume(&request)).await
-}
-
-async fn mic(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: MicRequest = body(&raw)?;
-    acknowledge(c, move |a| a.set_mic(&request)).await
-}
-
-async fn hotkey(State(c): State<Context>, raw: Bytes) -> Reply {
-    let request: HotkeyRequest = body(&raw)?;
-    acknowledge(c, move |a| a.hotkey(&request)).await
 }
 
 async fn deck(State(c): State<Context>) -> Reply {
@@ -420,12 +324,9 @@ fn encode(message: &WsServer) -> Message {
     Message::Text(serde_json::to_string(message).unwrap_or_default().into())
 }
 
-fn failure(id: Option<String>, message: &str) -> WsServer {
-    WsServer { kind: "error", id, message: Some(message.into()), ..Default::default() }
-}
-
 async fn reject(mut socket: WebSocket, reason: &'static str) {
-    let _ = socket.send(encode(&failure(None, "Unauthorized"))).await;
+    let message = WsServer { kind: "error", message: Some("Unauthorized".into()), ..Default::default() };
+    let _ = socket.send(encode(&message)).await;
     let _ = socket.send(Message::Close(Some(CloseFrame { code: 1008, reason: reason.into() }))).await;
 }
 
@@ -440,11 +341,9 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
     let mut obs = c.agent.obs.state.subscribe();
     c.agent.obs.nudge();
     let agent = c.agent.clone();
-    let first = blocking(move || {
-        Ok((agent.running(false).unwrap_or_default(), agent.audio().ok(), agent.platform().window_access()))
-    });
-    let Ok((list, sound, access)) = first.await else { return };
-    let hello = WsServer { kind: "apps", apps: list, ok: true, accessibility_enabled: access, ..Default::default() };
+    let first = blocking(move || Ok((agent.running().unwrap_or_default(), agent.audio().ok())));
+    let Ok((list, sound)) = first.await else { return };
+    let hello = WsServer { kind: "apps", apps: list, ok: true, ..Default::default() };
     if socket.send(encode(&hello)).await.is_err() {
         return;
     }
@@ -461,7 +360,6 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
             return;
         }
     }
-    let mut access = access;
     let mut ping = tokio::time::interval(Duration::from_secs(10));
     let mut last_seen = Instant::now();
     loop {
@@ -492,20 +390,15 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
             }
             _ = ping.tick() => {
                 if last_seen.elapsed() > Duration::from_secs(30) { return }
-                let agent = c.agent.clone();
-                let now = blocking(move || Ok(agent.platform().window_access())).await.unwrap_or(access);
-                if now != access {
-                    access = now;
-                    let message = WsServer { kind: "health", ok: true, accessibility_enabled: now, ..Default::default() };
-                    if socket.send(encode(&message)).await.is_err() { return }
-                }
-                Some(Message::Ping(Bytes::new()))
+                if socket.send(Message::Ping(Bytes::new())).await.is_err() { return }
+                // Phones cannot see pings, and must notice when this computer leaves without a word.
+                Some(encode(&WsServer { kind: "alive", ok: true, ..Default::default() }))
             }
             incoming = socket.recv() => {
                 last_seen = Instant::now();
                 match incoming {
-                    Some(Ok(Message::Text(text))) => Some(encode(&handle(&c, text.as_str()).await)),
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                    // Phones only listen here; what older ones send is ignored.
                     Some(Ok(_)) => None,
                 }
             }
@@ -517,39 +410,6 @@ async fn session(c: Context, mut socket: WebSocket, token: String) {
                 _ => return,
             }
         }
-    }
-}
-
-async fn handle(c: &Context, text: &str) -> WsServer {
-    let Ok(message) = serde_json::from_str::<WsClient>(text) else {
-        return failure(None, "Invalid message");
-    };
-    let id = message.id.clone();
-    if message.kind == "ping" {
-        return WsServer { kind: "pong", id, ok: true, ..Default::default() };
-    }
-    let agent = c.agent.clone();
-    let result = blocking(move || {
-        let missing = "Missing payload".to_string();
-        let with_apps = matches!(message.kind.as_str(), "launch" | "close" | "switch_tab" | "request_apps");
-        match message.kind.as_str() {
-            "request_apps" => {}
-            "launch" => agent.launch(&message.launch.ok_or(missing)?)?,
-            "close" => agent.close(&message.close.ok_or(missing)?)?,
-            "switch_tab" => agent.switch_tab(&message.tab.ok_or(missing)?)?,
-            "volume" => agent.set_volume(&message.volume.ok_or(missing)?)?,
-            "mic" => agent.set_mic(&message.mic.ok_or(missing)?)?,
-            "browser_open" => agent.open_url(&message.browser.ok_or(missing)?)?,
-            "browser_close" => agent.close_browser(&message.browser_close.unwrap_or_default())?,
-            "hotkey" => agent.hotkey(&message.hotkey.ok_or(missing)?)?,
-            _ => return Err("Unknown type".into()),
-        }
-        let kind = if message.kind == "request_apps" { "apps" } else { "ack" };
-        Ok((kind, if with_apps { agent.running(false)? } else { Vec::new() }))
-    });
-    match result.await {
-        Ok((kind, apps)) => WsServer { kind, id, apps, ok: true, ..Default::default() },
-        Err(error) => failure(id, &error),
     }
 }
 

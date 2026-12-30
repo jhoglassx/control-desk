@@ -5,7 +5,6 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
-import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -21,17 +20,6 @@ class AgentApiClient(
             timeout { requestTimeoutMillis = 20_000 }
         }.body()
 
-    suspend fun deviceAction(baseUrl: String, token: String, request: DeviceActionRequest): DeviceActionResponse =
-        httpClient.post("$baseUrl/devices/actions") {
-            bearerAuth(token)
-            timeout {
-                requestTimeoutMillis = 95_000
-                socketTimeoutMillis = 95_000
-            }
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
-
     suspend fun health(baseUrl: String): HealthResponse =
         httpClient.get("$baseUrl/health").body()
 
@@ -39,12 +27,6 @@ class AgentApiClient(
         httpClient.post("$baseUrl/pair") {
             contentType(ContentType.Application.Json)
             setBody(PairRequest(pin))
-        }.body()
-
-    suspend fun runningApps(baseUrl: String, token: String, includeIcons: Boolean): RunningAppsResponse =
-        httpClient.get("$baseUrl/apps/running") {
-            bearerAuth(token)
-            parameter("icons", if (includeIcons) 1 else 0)
         }.body()
 
     suspend fun installedApps(baseUrl: String, token: String): InstalledAppsResponse =
@@ -55,48 +37,6 @@ class AgentApiClient(
 
     suspend fun browseFiles(baseUrl: String, token: String, request: BrowseFilesRequest): BrowseFilesResponse =
         httpClient.post("$baseUrl/files/browse") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
-
-    suspend fun launchApp(baseUrl: String, token: String, request: AppLaunchRequest): ActionAck =
-        httpClient.post("$baseUrl/apps/launch") {
-            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
-
-    suspend fun closeApp(baseUrl: String, token: String, request: AppCloseRequest): ActionAck =
-        httpClient.post("$baseUrl/apps/close") {
-            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
-
-    suspend fun openBrowser(baseUrl: String, token: String, request: BrowserOpenRequest) {
-        httpClient.post("$baseUrl/browser/open") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }
-    }
-
-    suspend fun closeBrowser(baseUrl: String, token: String, request: BrowserCloseRequest = BrowserCloseRequest()) {
-        httpClient.post("$baseUrl/browser/close") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }
-    }
-
-    suspend fun switchBrowserTab(baseUrl: String, token: String, request: BrowserTabSwitchRequest): ActionAck =
-        httpClient.post("$baseUrl/browser/tabs/switch") {
             timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
             bearerAuth(token)
             contentType(ContentType.Application.Json)
@@ -116,7 +56,7 @@ class AgentApiClient(
 
     suspend fun obs(baseUrl: String, token: String): ObsInfo =
         httpClient.get("$baseUrl/obs") {
-            timeout { requestTimeoutMillis = APP_TIMEOUT_MS }
+            timeout { requestTimeoutMillis = OBS_TIMEOUT_MS }
             bearerAuth(token)
         }.body()
 
@@ -133,35 +73,10 @@ class AgentApiClient(
             setBody(request)
         }
     }
-
-    suspend fun audio(baseUrl: String, token: String): AudioResponse =
-        httpClient.get("$baseUrl/system/audio") {
-            timeout { requestTimeoutMillis = 800 }
-            bearerAuth(token)
-        }.body()
-
-    suspend fun setVolume(baseUrl: String, token: String, request: VolumeRequest) {
-        httpClient.post("$baseUrl/system/volume") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }
-    }
-
-    suspend fun setMic(baseUrl: String, token: String, request: MicRequest) {
-        httpClient.post("$baseUrl/system/mic") {
-            timeout { requestTimeoutMillis = COMMAND_TIMEOUT_MS }
-            bearerAuth(token)
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }
-    }
 }
 
 private const val COMMAND_TIMEOUT_MS = 2_500L
 
-/** Opening an application that is not running can take several seconds. */
-private const val APP_TIMEOUT_MS = 10_000L
+private const val OBS_TIMEOUT_MS = 10_000L
 
 fun agentBaseUrl(host: String, port: Int): String = "http://$host:$port"

@@ -13,7 +13,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Media::Core::MediaSource;
 use windows::Media::Playback::MediaPlayer;
 use windows::Storage::StorageFile;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_SUCCESS, HANDLE, HWND, LPARAM, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_SUCCESS, HANDLE, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::{
@@ -70,11 +70,6 @@ fn take(text: PWSTR) -> String {
 
 unsafe extern "system" fn collect_window(window: HWND, list: LPARAM) -> BOOL {
     (*(list.0 as *mut Vec<HWND>)).push(window);
-    true.into()
-}
-
-unsafe extern "system" fn collect_monitor(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
-    (*(list.0 as *mut Vec<HMONITOR>)).push(monitor);
     true.into()
 }
 
@@ -295,109 +290,9 @@ impl Windows {
         self.names.lock().unwrap().insert(path.into(), name.clone());
         name
     }
-}
 
-impl Platform for Windows {
-    fn os_name(&self) -> &'static str {
-        "windows"
-    }
-
-    fn window_access(&self) -> Option<bool> {
-        None
-    }
-
-    fn request_window_access(&self) -> Result<String> {
-        Ok(String::new())
-    }
-
-    fn windows(&self) -> Result<Vec<App>> {
-        com();
-        let mut handles: Vec<HWND> = Vec::new();
-        let mut monitors: Vec<HMONITOR> = Vec::new();
-        unsafe {
-            EnumWindows(Some(collect_window), LPARAM(&mut handles as *mut _ as isize)).map_err(fail)?;
-            let _ = EnumDisplayMonitors(None, None, Some(collect_monitor), LPARAM(&mut monitors as *mut _ as isize));
-        }
-        let front = unsafe { GetForegroundWindow() };
-        let mut rows: Vec<App> = Vec::new();
-        for window in handles.into_iter().filter(|w| is_app_window(*w)) {
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-            let (exe, package) = process_path(pid);
-            let path = window_app_id(window).or(package).map(|id| format!("{APPS_FOLDER}{id}")).or(exe);
-            let app_name = path.as_deref().map_or_else(|| "Aplicativo".into(), |p| self.display_name(p));
-            let mut buffer = [0u16; 512];
-            let length = unsafe { GetWindowTextW(window, &mut buffer) } as usize;
-            let title = String::from_utf16_lossy(&buffer[..length]);
-            let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
-            rows.push(App {
-                name: if title == app_name { title.clone() } else { format!("{app_name} · {title}") },
-                app_name,
-                pid: Some(pid as i32),
-                window_title: Some(title),
-                stable_window_id: Some((window.0 as isize).to_string()),
-                is_active: window == front,
-                is_visible: true,
-                monitor_index: monitors.iter().position(|m| *m == monitor).unwrap_or(0) as i32 + 1,
-                dock_index: -1,
-                bundle_path: path,
-                ..Default::default()
-            });
-        }
-        // EnumWindows follows focus order; sort by handle so indexes do not move on every click.
-        rows.sort_by_key(|r| r.stable_window_id.as_ref().and_then(|i| i.parse::<isize>().ok()));
-        let mut totals: HashMap<Option<i32>, i32> = HashMap::new();
-        for row in &mut rows {
-            let index = totals.entry(row.pid).or_default();
-            row.window_index = Some(*index);
-            row.ax_window_index = Some(*index + 1);
-            row.window_number = Some(*index + 1);
-            *index += 1;
-        }
-        for row in &mut rows {
-            row.window_count = totals.get(&row.pid).copied();
-        }
-        Ok(rows)
-    }
-
-    fn pinned(&self) -> Vec<App> {
-        com();
-        let mut found = Vec::new();
-        links(&folder("APPDATA", r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"), 0, &mut found);
-        found
-            .into_iter()
-            .map(|(name, path)| App {
-                name: name.clone(),
-                app_name: name,
-                bundle_path: Some(path),
-                dock_index: -1,
-                ..Default::default()
-            })
-            .collect()
-    }
-
-    fn installed(&self) -> Vec<(String, String)> {
-        com();
-        let mut found = Vec::new();
-        for variable in ["APPDATA", "ProgramData"] {
-            links(&folder(variable, r"Microsoft\Windows\Start Menu\Programs"), 4, &mut found);
-        }
-        found.extend(store_apps());
-        found
-    }
-
-    fn icon(&self, path: &str) -> Option<Vec<u8>> {
-        com();
-        let factory: IShellItemImageFactory = shell_item(path)?.cast().ok()?;
-        unsafe {
-            let bitmap = factory.GetImage(SIZE { cx: 72, cy: 72 }, SIIGBF_ICONONLY).ok()?;
-            let png = bitmap_png(bitmap);
-            let _ = DeleteObject(bitmap.into());
-            png
-        }
-    }
-
-    fn focus_window(&self, app: &App) -> Result<()> {
+    /// For the live tests, which type into a window they choose.
+    pub fn focus_window(&self, app: &App) -> Result<()> {
         let window = window_of(app)?;
         unsafe {
             if IsIconic(window).as_bool() {
@@ -430,6 +325,75 @@ impl Platform for Windows {
         let window = window_of(app)?;
         unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }
             .map_err(|_| "O Windows não permitiu fechar esta janela (ela pode estar em modo administrador)".into())
+    }
+}
+
+impl Platform for Windows {
+    fn os_name(&self) -> &'static str {
+        "windows"
+    }
+
+    fn window_access(&self) -> Option<bool> {
+        None
+    }
+
+    fn request_window_access(&self) -> Result<String> {
+        Ok(String::new())
+    }
+
+    fn windows(&self) -> Result<Vec<App>> {
+        com();
+        let mut handles: Vec<HWND> = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect_window), LPARAM(&mut handles as *mut _ as isize)).map_err(fail)?;
+        }
+        let front = unsafe { GetForegroundWindow() };
+        let mut rows: Vec<App> = Vec::new();
+        for window in handles.into_iter().filter(|w| is_app_window(*w)) {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            let (exe, package) = process_path(pid);
+            let path = window_app_id(window).or(package).map(|id| format!("{APPS_FOLDER}{id}")).or(exe);
+            let app_name = path.as_deref().map_or_else(|| "Aplicativo".into(), |p| self.display_name(p));
+            let mut buffer = [0u16; 512];
+            let length = unsafe { GetWindowTextW(window, &mut buffer) } as usize;
+            let title = String::from_utf16_lossy(&buffer[..length]);
+            rows.push(App {
+                name: if title == app_name { title.clone() } else { format!("{app_name} · {title}") },
+                app_name,
+                pid: Some(pid as i32),
+                window_title: Some(title),
+                stable_window_id: Some((window.0 as isize).to_string()),
+                is_active: window == front,
+                is_visible: true,
+                bundle_path: path,
+                ..Default::default()
+            });
+        }
+        // EnumWindows follows focus order; sort by handle so a click does not reorder the list.
+        rows.sort_by_key(|r| r.stable_window_id.as_ref().and_then(|i| i.parse::<isize>().ok()));
+        Ok(rows)
+    }
+
+    fn installed(&self) -> Vec<(String, String)> {
+        com();
+        let mut found = Vec::new();
+        for variable in ["APPDATA", "ProgramData"] {
+            links(&folder(variable, r"Microsoft\Windows\Start Menu\Programs"), 4, &mut found);
+        }
+        found.extend(store_apps());
+        found
+    }
+
+    fn icon(&self, path: &str) -> Option<Vec<u8>> {
+        com();
+        let factory: IShellItemImageFactory = shell_item(path)?.cast().ok()?;
+        unsafe {
+            let bitmap = factory.GetImage(SIZE { cx: 72, cy: 72 }, SIIGBF_ICONONLY).ok()?;
+            let png = bitmap_png(bitmap);
+            let _ = DeleteObject(bitmap.into());
+            png
+        }
     }
 
     fn open_app(&self, target: &str, project: Option<&str>) -> Result<()> {
@@ -465,16 +429,9 @@ impl Platform for Windows {
         outcome
     }
 
-    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()> {
+    fn open_url(&self, url: &str) -> Result<()> {
         com();
-        let program = match browser {
-            None => return execute(url, None),
-            Some("firefox") => "firefox.exe",
-            Some("edge") => "msedge.exe",
-            Some("safari") => return Err("O Safari só existe no Mac".into()),
-            Some(_) => "chrome.exe",
-        };
-        execute(program, Some(&format!("\"{url}\""))).map_err(|_| "Este navegador não está instalado".into())
+        execute(url, None)
     }
 
     fn send_keys(&self, combo: &Combo) -> Result<()> {
@@ -566,16 +523,6 @@ impl Platform for Windows {
     fn audio_action(&self, device: &Device, action: AudioAction) -> Result<()> {
         com();
         audio::act(device, action).map_err(fail)
-    }
-
-    fn cameras(&self) -> Result<Vec<Device>> {
-        com();
-        camera::list()
-    }
-
-    fn camera_action(&self, device: &Device, action: &str, value: Option<bool>) -> Result<()> {
-        com();
-        camera::act(device, action, value)
     }
 
     fn lock(&self) -> Result<()> {
@@ -761,11 +708,9 @@ mod audio {
                         id: format!("{ADAPTER}:{id}"),
                         name,
                         kind: kind.into(),
-                        adapter: ADAPTER.into(),
                         capabilities,
                         muted: muted.map(|m| m.as_bool()),
                         level: level.map(|l| (l * 100.0).round() as i32),
-                        ..Default::default()
                     });
                 }
             }
@@ -795,167 +740,9 @@ mod audio {
     }
 }
 
-/// PnP tells which cameras exist and are enabled; DirectShow gives focus, exposure and white balance.
-mod camera {
-    use super::*;
-    use windows::Win32::Media::DirectShow::*;
-    use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
-    use windows::Win32::System::Variant::VARIANT;
-
-    const ADAPTER: &str = "windows.pnp-camera";
-    const DEVICE_ENUMERATOR: GUID = GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
-    const VIDEO_INPUTS: GUID = GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
-    const AUTOMATIC: i32 = 1;
-    const MANUAL: i32 = 2;
-    const MODES: [(&str, &str); 3] =
-        [("FOCUS", "focusMode"), ("EXPOSURE", "exposureMode"), ("WHITE_BALANCE", "whiteBalanceMode")];
-    const DISCOVER: &str = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-        $rows=@(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -eq 'Camera' -or ($_.Class -eq 'Image' -and $_.Service -eq 'usbvideo') } | ForEach-Object { \
-        [pscustomobject]@{id=$_.InstanceId;name=$_.FriendlyName;disabled=($_.Problem -eq 'CM_PROB_DISABLED' -or [int]$_.ConfigManagerErrorCode -eq 22)} }); \
-        ConvertTo-Json -InputObject $rows -Compress";
-
-    fn powershell(script: &str) -> Result<String> {
-        process::run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script], Duration::from_secs(12))
-    }
-
-    /// Runs one command as administrator after the user accepts the Windows confirmation.
-    fn elevated(command: &str) -> Result<()> {
-        use base64::Engine;
-        let utf16: Vec<u8> = command.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-        let script = format!(
-            "$ErrorActionPreference='Stop'; $p=Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru \
-             -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {encoded}'; exit $p.ExitCode"
-        );
-        let arguments = ["-NoProfile", "-NonInteractive", "-Command", &script];
-        process::run("powershell.exe", &arguments, Duration::from_secs(80))
-            .map(|_| ())
-            .map_err(|_| "Não foi confirmado no computador ou o Windows recusou a alteração".into())
-    }
-
-    /// `\\?\usb#vid_1&mi_0#6&a#{class}\global` names the PnP instance `USB\VID_1&MI_0\6&A`.
-    pub fn instance_id(path: &str) -> String {
-        let parts: Vec<&str> = path.trim_start_matches(r"\\?\").split('#').take(3).collect();
-        parts.join("\\").to_uppercase()
-    }
-
-    fn filters() -> windows::core::Result<Vec<(String, IBaseFilter)>> {
-        let mut found = Vec::new();
-        unsafe {
-            let enumerator: ICreateDevEnum = CoCreateInstance(&DEVICE_ENUMERATOR, None, CLSCTX_INPROC_SERVER)?;
-            let mut monikers: Option<IEnumMoniker> = None;
-            enumerator.CreateClassEnumerator(&VIDEO_INPUTS, &mut monikers, 0)?;
-            let Some(monikers) = monikers else { return Ok(found) };
-            loop {
-                let mut next = [None];
-                if monikers.Next(&mut next, None).is_err() {
-                    break;
-                }
-                let Some(moniker) = next[0].take() else { break };
-                let Ok(bag) = moniker.BindToStorage::<_, _, IPropertyBag>(None, None) else { continue };
-                let mut value = VARIANT::default();
-                if bag.Read(w!("DevicePath"), &mut value, None).is_err() {
-                    continue; // virtual cameras have no hardware controls
-                }
-                if let Ok(filter) = moniker.BindToObject::<_, _, IBaseFilter>(None, None) {
-                    found.push((instance_id(&value.to_string()), filter));
-                }
-            }
-        }
-        Ok(found)
-    }
-
-    /// Current value and flags, only when the driver supports both automatic and manual.
-    fn read(filter: &IBaseFilter, mode: &str) -> Option<(i32, i32)> {
-        let (mut low, mut high, mut step, mut default, mut supported) = (0, 0, 0, 0, 0);
-        let (mut value, mut flags) = (0, 0);
-        unsafe {
-            if mode == "WHITE_BALANCE" {
-                let control: IAMVideoProcAmp = filter.cast().ok()?;
-                let property = VideoProcAmp_WhiteBalance.0;
-                control.GetRange(property, &mut low, &mut high, &mut step, &mut default, &mut supported).ok()?;
-                control.Get(property, &mut value, &mut flags).ok()?;
-            } else {
-                let control: IAMCameraControl = filter.cast().ok()?;
-                let property = if mode == "FOCUS" { CameraControl_Focus.0 } else { CameraControl_Exposure.0 };
-                control.GetRange(property, &mut low, &mut high, &mut step, &mut default, &mut supported).ok()?;
-                control.Get(property, &mut value, &mut flags).ok()?;
-            }
-        }
-        (supported & (AUTOMATIC | MANUAL) == AUTOMATIC | MANUAL).then_some((value, flags))
-    }
-
-    fn write(filter: &IBaseFilter, mode: &str, value: i32, flags: i32) -> windows::core::Result<()> {
-        unsafe {
-            if mode == "WHITE_BALANCE" {
-                filter.cast::<IAMVideoProcAmp>()?.Set(VideoProcAmp_WhiteBalance.0, value, flags)
-            } else {
-                let property = if mode == "FOCUS" { CameraControl_Focus.0 } else { CameraControl_Exposure.0 };
-                filter.cast::<IAMCameraControl>()?.Set(property, value, flags)
-            }
-        }
-    }
-
-    pub fn list() -> Result<Vec<Device>> {
-        let raw = powershell(DISCOVER)?;
-        let rows: Vec<serde_json::Value> =
-            serde_json::from_str(&raw).map_err(|_| "Resposta inválida ao listar câmeras")?;
-        let filters = if rows.is_empty() { Vec::new() } else { filters().unwrap_or_default() };
-        Ok(rows
-            .iter()
-            .filter_map(|row| {
-                let id = row["id"].as_str()?;
-                let mut device = Device {
-                    id: format!("{ADAPTER}:{id}"),
-                    name: row["name"].as_str().unwrap_or("Câmera").into(),
-                    kind: CAMERA.into(),
-                    adapter: ADAPTER.into(),
-                    enabled: row["disabled"].as_bool().map(|d| !d),
-                    ..Default::default()
-                };
-                device.capabilities.push("SET_ENABLED".into());
-                device.notice = Some("Ao ligar ou desligar, o Windows pede confirmação no computador.".into());
-                if let Some((_, filter)) = filters.iter().find(|f| f.0 == id.to_uppercase()) {
-                    for (mode, key) in MODES {
-                        if let Some((_, flags)) = read(filter, mode) {
-                            device.capabilities.extend([format!("{mode}_LOCKED"), format!("{mode}_CONTINUOUS")]);
-                            let state = if flags & AUTOMATIC != 0 { "continuous" } else { "locked" };
-                            device.settings.insert(key.into(), state.into());
-                        }
-                    }
-                }
-                Some(device)
-            })
-            .collect())
-    }
-
-    pub fn act(device: &Device, action: &str, value: Option<bool>) -> Result<()> {
-        let id = device.id.strip_prefix("windows.pnp-camera:").ok_or("Câmera inválida")?;
-        if action == "SET_ENABLED" {
-            let verb = if value == Some(true) { "Enable" } else { "Disable" };
-            let id = id.replace('\'', "''");
-            let command = format!(
-                "try {{ {verb}-PnpDevice -InstanceId '{id}' -Confirm:$false -ErrorAction Stop }} catch {{ exit 1 }}"
-            );
-            return elevated(&command);
-        }
-        let (mode, state) = action.rsplit_once('_').ok_or("Ação de câmera inválida")?;
-        let filters = filters().map_err(fail)?;
-        let (_, filter) = filters.iter().find(|f| f.0 == id.to_uppercase()).ok_or("Câmera removida")?;
-        let (current, _) = read(filter, mode).ok_or("Controle indisponível nesta câmera")?;
-        write(filter, mode, current, if state == "LOCKED" { MANUAL } else { AUTOMATIC }).map_err(fail)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn camera_paths_name_pnp_instances() {
-        let path = r"\\?\usb#vid_046d&pid_082d&mi_00#6&1a2b&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global";
-        assert_eq!(camera::instance_id(path), r"USB\VID_046D&PID_082D&MI_00\6&1A2B&0&0000");
-    }
 
     #[test]
     fn reads_numbers_from_the_registry_tool() {
@@ -974,7 +761,6 @@ mod tests {
     fn reads_this_computer_without_changing_it() {
         let system = Windows::new();
         system.windows().unwrap();
-        system.pinned();
         assert!(!system.installed().is_empty());
         let explorer = format!(r"{}\explorer.exe", std::env::var("WINDIR").unwrap());
         assert_eq!(&system.icon(&explorer).expect("icon")[1..4], b"PNG");

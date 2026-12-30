@@ -33,12 +33,11 @@ core-foundation = "0.10"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
-plist = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 resvg = { version = "0.45", default-features = false }
-x11rb = { version = "0.13", features = ["xtest", "randr"] }
+x11rb = { version = "0.13", features = ["xtest"] }
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
@@ -56,15 +55,12 @@ windows = { version = "0.61", features = [
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
-  "Win32_Media_DirectShow",
-  "Win32_Media_MediaFoundation",
   "Win32_Security",
   "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
-  "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_Shutdown",
   "Win32_System_Threading",

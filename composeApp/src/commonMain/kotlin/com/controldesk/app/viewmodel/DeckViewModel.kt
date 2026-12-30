@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.controldesk.domain.model.AgentRealtimeEvent
 import com.controldesk.domain.model.ConnectedDevice
-import com.controldesk.domain.model.DeviceKind
 import com.controldesk.domain.model.DeckAction
 import com.controldesk.domain.model.DeckActionType
 import com.controldesk.domain.model.DeckApp
@@ -297,7 +296,10 @@ class DeckViewModel(
 
     private fun selectHost(host: PairedHost?) {
         val current = _uiState.value.host
-        if (current?.id == host?.id && current?.token == host?.token) return
+        if (current != null && current.id == host?.id && current.token == host.token) {
+            _uiState.update { it.copy(host = host) } // at most, its address or name changed
+            return
+        }
         hostJob?.cancel()
         choicesJob?.cancel()
         if (activeAppIsOld) activeApp = null
@@ -653,7 +655,7 @@ class DeckViewModel(
 
     private fun loadChoices() = fetchChoices { host ->
         val apps = attempt { gateway.loadInstalledApps(host) }
-        val devices = attempt { gateway.loadDevices(host).devices.filter { it.kind != DeviceKind.CAMERA } }
+        val devices = attempt { gateway.loadDevices(host) }
         return@fetchChoices {
             copy(
                 apps = apps.getOrDefault(this.apps),

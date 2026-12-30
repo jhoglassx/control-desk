@@ -1,9 +1,9 @@
-//! Behaviour shared by the three systems: which window a command means, pins, icons and audio.
+//! Behaviour shared by the three systems: applications, icons, audio and deck keys.
 use crate::keys;
 use crate::logging::log;
 use crate::model::*;
 use crate::obs::{self, ObsControl};
-use crate::platform::{AudioAction, Platform, CAMERA_MODES};
+use crate::platform::{AudioAction, Platform};
 use crate::sounds::Sounds;
 use crate::{files, http, Result};
 use base64::Engine;
@@ -11,12 +11,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 const WINDOW_INTERVAL: Duration = Duration::from_millis(500);
-const PIN_INTERVAL: Duration = Duration::from_secs(5);
-const GONE: &str = "A janela selecionada não está mais disponível. Atualize a lista.";
 /// System shells and the agent itself are neither listed nor closed.
 const HIDDEN: [&str; 14] = [
     "controldeskagent",
@@ -43,7 +41,6 @@ pub struct Agent {
     /// Shortcuts and text from different phones never mix.
     keyboard: Mutex<()>,
     icons: Mutex<HashMap<String, Option<String>>>,
-    pins: Mutex<Option<(Instant, Vec<App>)>>,
     device_lock: Mutex<()>,
     suspending: Mutex<Option<SystemTime>>,
     pub apps: watch::Sender<Arc<Vec<App>>>,
@@ -102,7 +99,6 @@ impl Agent {
             sounds: Sounds::default(),
             keyboard: Mutex::default(),
             icons: Mutex::default(),
-            pins: Mutex::default(),
             device_lock: Mutex::default(),
             suspending: Mutex::default(),
             apps: watch::channel(Arc::new(Vec::new())).0,
@@ -136,7 +132,7 @@ impl Agent {
                 if agent.apps.receiver_count() == 0 {
                     continue;
                 }
-                match agent.running(false) {
+                match agent.running() {
                     Ok(apps) => agent.publish_apps(apps),
                     Err(error) if error != last_error => {
                         log("[windows] falha ao listar janelas");
@@ -186,14 +182,14 @@ impl Agent {
 
     // ---- applications ----
 
-    pub fn running(self: &Arc<Self>, wait_for_icons: bool) -> Result<Vec<App>> {
-        let mut apps = self.merge_pins(self.windows()?);
+    pub fn running(self: &Arc<Self>) -> Result<Vec<App>> {
+        let mut apps = self.windows()?;
         let mut active_seen = false;
         for app in &mut apps {
             app.is_active &= !active_seen;
             active_seen |= app.is_active;
         }
-        self.attach_icons(&mut apps, wait_for_icons);
+        self.attach_icons(&mut apps);
         Ok(apps)
     }
 
@@ -203,44 +199,19 @@ impl Agent {
         Ok(apps)
     }
 
-    fn merge_pins(&self, mut apps: Vec<App>) -> Vec<App> {
-        let pins = {
-            let mut cache = self.pins.lock().unwrap();
-            if cache.as_ref().is_none_or(|(at, _)| at.elapsed() > PIN_INTERVAL) {
-                *cache = Some((Instant::now(), self.platform.pinned()));
-            }
-            cache.as_ref().unwrap().1.clone()
-        };
-        for (index, mut pin) in pins.into_iter().enumerate() {
-            let mut running = false;
-            for app in apps.iter_mut().filter(|a| same_app(a, &pin)) {
-                running = true;
-                app.is_dock_pinned = true;
-                app.dock_index = index as i32;
-            }
-            if !running {
-                pin.is_dock_pinned = true;
-                pin.dock_index = index as i32;
-                apps.push(pin);
-            }
-        }
-        apps
-    }
-
     fn encode_icon(&self, path: &str) -> Option<String> {
         let icon = self.platform.icon(path).map(|png| base64::engine::general_purpose::STANDARD.encode(png));
         self.icons.lock().unwrap().insert(path.to_string(), icon.clone());
         icon
     }
 
-    fn attach_icons(self: &Arc<Self>, apps: &mut [App], wait: bool) {
+    fn attach_icons(self: &Arc<Self>, apps: &mut [App]) {
         let mut missing = HashSet::new();
         for app in apps.iter_mut() {
             let Some(path) = app.bundle_path.clone() else { continue };
             let cached = self.icons.lock().unwrap().get(&path).cloned();
             app.icon_base64 = match cached {
                 Some(icon) => icon,
-                None if wait => self.encode_icon(&path),
                 None => {
                     missing.insert(path);
                     None
@@ -280,179 +251,27 @@ impl Agent {
         apps
     }
 
-    /// Finds the exact window a command refers to. A sibling is never used in its place.
-    fn find_window(
-        &self,
-        id: Option<&str>,
-        pid: Option<i32>,
-        index: Option<i32>,
-        title: Option<&str>,
-    ) -> Result<Option<App>> {
-        let id = id.filter(|v| !v.is_empty());
-        let title = title.filter(|v| !v.is_empty());
-        let index = index.filter(|v| *v > 0);
-        let windows: Vec<App> = self.windows()?.into_iter().filter(|w| w.stable_window_id.is_some()).collect();
-        if let Some(id) = id {
-            let found = windows
-                .into_iter()
-                .find(|w| w.stable_window_id.as_deref() == Some(id) && (pid.is_none() || w.pid == pid));
-            return found.map(Some).ok_or(GONE.into());
-        }
-        let Some(pid) = pid.filter(|p| *p > 0) else { return Ok(None) };
-        if index.is_none() && title.is_none() {
-            return Ok(None);
-        }
-        let own: Vec<App> = windows.into_iter().filter(|w| w.pid == Some(pid)).collect();
-        if own.is_empty() {
-            return Ok(None);
-        }
-        let mut matching = own.into_iter().filter(|w| {
-            title.is_none_or(|t| w.window_title.as_deref() == Some(t))
-                && index.is_none_or(|i| w.ax_window_index == Some(i))
-        });
-        match (matching.next(), matching.next()) {
-            (Some(window), None) => Ok(Some(window)),
-            _ => Err(GONE.into()),
-        }
-    }
-
-    pub fn launch(&self, request: &LaunchRequest) -> Result<()> {
-        let project = request.project_path.as_deref().map(str::trim).filter(|p| !p.is_empty());
-        let target = request.target.trim();
-        let path = request.bundle_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).unwrap_or(target);
-        if path.is_empty() {
-            return Err("Nenhum aplicativo informado".into());
-        }
-        if path.starts_with('-') || project.is_some_and(|p| !Path::new(p).is_absolute()) {
+    fn open(&self, target: &str, project: &str) -> Result<()> {
+        let project = Some(project.trim()).filter(|p| !p.is_empty());
+        if target.starts_with('-') || project.is_some_and(|p| !Path::new(p).is_absolute()) {
             return Err("Caminho inválido".into());
-        }
-        if project.is_none() {
-            let window = self.find_window(
-                request.stable_window_id.as_deref(),
-                request.pid,
-                request.ax_window_index,
-                request.window_title.as_deref(),
-            )?;
-            if let Some(window) = window {
-                self.platform.focus_window(&window)?;
-                self.nudge();
-                return Ok(());
-            }
         }
         if project.is_some_and(|p| !Path::new(p).exists()) {
             return Err("O projeto ou documento não foi encontrado".into());
         }
-        self.platform.open_app(path, project)?;
+        self.platform.open_app(target, project)?;
         self.nudge();
         Ok(())
     }
 
-    pub fn close(&self, request: &CloseRequest) -> Result<()> {
-        let name = request.target.trim().to_lowercase();
-        if name.is_empty() || HIDDEN.contains(&name.as_str()) {
-            return Ok(());
-        }
-        let window = self.find_window(
-            request.stable_window_id.as_deref(),
-            request.pid,
-            request.ax_window_index,
-            request.window_title.as_deref(),
-        )?;
-        if let Some(window) = window {
-            self.platform.close_window(&window)?;
-        } else {
-            if PROTECTED.contains(&name.as_str()) {
-                return Ok(());
-            }
-            let running = self.windows()?;
-            let mut own = running
-                .iter()
-                .filter(|a| a.app_name.to_lowercase() == name && request.pid.is_none_or(|p| a.pid == Some(p)));
-            match (own.next(), own.next()) {
-                (Some(app), None) => self.platform.quit_app(app)?,
-                (None, _) => {}
-                _ => return Err("Há mais de uma janela aberta. Escolha qual fechar.".into()),
-            }
-        }
-        self.nudge();
-        Ok(())
-    }
-
-    // ---- browser ----
-
-    fn browser_id(name: Option<&str>) -> Result<Option<&'static str>> {
-        Ok(match name.map(|n| n.trim().to_lowercase()).as_deref() {
-            None | Some("") => None,
-            Some("chrome") => Some("chrome"),
-            Some("safari") => Some("safari"),
-            Some("firefox") => Some("firefox"),
-            Some("edge") => Some("edge"),
-            Some(_) => return Err("Navegador não suportado".into()),
-        })
-    }
-
-    fn browser_windows(&self, browser: Option<&str>) -> Result<Vec<App>> {
-        let names: &[&str] = match Self::browser_id(browser)?.unwrap_or("chrome") {
-            "chrome" => &["chrome", "chromium"],
-            "edge" => &["microsoft edge"],
-            "firefox" => &["firefox"],
-            _ => &["safari"],
-        };
-        let mut windows = self.windows()?;
-        windows.retain(|a| names.iter().any(|n| a.app_name.to_lowercase().contains(n)));
-        Ok(windows)
-    }
-
-    pub fn open_url(&self, request: &BrowserOpenRequest) -> Result<()> {
-        let url = request.url.trim();
+    fn open_url(&self, url: &str) -> Result<()> {
         let lower = url.to_lowercase();
         let valid = (lower.starts_with("https://") || lower.starts_with("http://"))
             && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"');
         if !valid {
             return Err("Informe um endereço http ou https válido".into());
         }
-        self.platform.open_url(url, Self::browser_id(request.browser.as_deref())?)
-    }
-
-    pub fn close_browser(&self, request: &BrowserCloseRequest) -> Result<()> {
-        let mut done = HashSet::new();
-        for app in self.browser_windows(request.browser.as_deref())? {
-            if done.insert(app.pid) {
-                self.platform.quit_app(&app)?;
-            }
-        }
-        self.nudge();
-        Ok(())
-    }
-
-    pub fn switch_tab(&self, request: &TabRequest) -> Result<()> {
-        let windows = self.browser_windows(request.browser.as_deref())?;
-        let action = request.action.as_deref().unwrap_or("select");
-        let window = if action == "select" {
-            let title = request.value.as_deref().map(str::trim).filter(|t| !t.is_empty());
-            let title = title.ok_or("Informe o título da aba")?;
-            windows.iter().find(|w| w.window_title.as_deref().is_some_and(|t| t.contains(title)))
-        } else {
-            windows.iter().find(|w| w.is_active).or(windows.first())
-        };
-        let window = window.filter(|w| w.stable_window_id.is_some()).ok_or(GONE)?;
-        self.platform.focus_window(window)?;
-        let combo = match action {
-            "select" => None,
-            "next" => Some("ctrl+tab"),
-            "prev" => Some("ctrl+shift+tab"),
-            _ => return Err("Ação de aba desconhecida".into()),
-        };
-        if let Some(combo) = combo {
-            std::thread::sleep(Duration::from_millis(120));
-            self.press(combo)?;
-        }
-        self.nudge();
-        Ok(())
-    }
-
-    pub fn hotkey(&self, request: &HotkeyRequest) -> Result<()> {
-        self.press(&request.keys)
+        self.platform.open_url(url)
     }
 
     fn press(&self, combo: &str) -> Result<()> {
@@ -519,13 +338,9 @@ impl Agent {
                 std::thread::sleep(Duration::from_millis(value.parse().unwrap_or(0)));
                 Ok(())
             }
-            "open" => self.launch(&LaunchRequest {
-                target: value.into(),
-                project_path: Some(action.extra.clone()),
-                ..Default::default()
-            }),
+            "open" => self.open(value, &action.extra),
             "close" => self.close_every_window(value, action.extra.trim()),
-            "website" => self.open_url(&BrowserOpenRequest { url: value.into(), browser: None }),
+            "website" => self.open_url(value),
             "keys" => self.press(value),
             "text" => {
                 let text = keys::text(&action.value)?;
@@ -553,11 +368,7 @@ impl Agent {
                     LevelChange::To(level) => self.set_audio(&device, Some(level), None),
                 }
             }
-            _ => {
-                let request =
-                    DeviceActionRequest { device_id: value.into(), action: "SET_DEFAULT".into(), ..Default::default() };
-                self.device_action(&request).map(|_| ())
-            }
+            _ => self.set_default_device(value),
         }
     }
 
@@ -635,21 +446,6 @@ impl Agent {
         })
     }
 
-    pub fn set_volume(&self, request: &VolumeRequest) -> Result<()> {
-        let device = self.default_device(AUDIO_OUTPUT)?;
-        let level = request.level.or(request.delta.map(|d| device.level.unwrap_or(0).saturating_add(d)));
-        self.set_audio(&device, level, request.mute)
-    }
-
-    pub fn set_mic(&self, request: &MicRequest) -> Result<()> {
-        let device = self.default_device(AUDIO_INPUT)?;
-        let current = device.level.unwrap_or(0);
-        let muted = device.muted == Some(true) || (device.level.is_some() && current <= 1);
-        let level = request.level.or(request.input_delta.map(|d| current.saturating_add(d)));
-        let mute = request.mute.or(request.toggle.then_some(!muted));
-        self.set_audio(&device, level, mute)
-    }
-
     /// Setting a level always unmutes, unless the same request asks for mute.
     fn set_audio(&self, device: &Device, level: Option<i32>, mute: Option<bool>) -> Result<()> {
         let can = |c: &str| device.capabilities.iter().any(|x| x == c);
@@ -683,79 +479,27 @@ impl Agent {
     // ---- devices ----
 
     pub fn devices(&self) -> DeviceCatalog {
-        let mut catalog = DeviceCatalog::default();
-        for (name, result) in [("camera", self.platform.cameras()), ("audio", self.platform.audio_devices())] {
-            match result {
-                Ok(devices) => catalog.devices.extend(devices),
-                Err(error) => {
-                    catalog.diagnostics.insert(name.into(), error);
-                }
-            }
+        match self.platform.audio_devices() {
+            Ok(devices) => DeviceCatalog { devices, ..Default::default() },
+            Err(error) => DeviceCatalog { diagnostics: [("audio".into(), error)].into(), ..Default::default() },
         }
-        catalog
     }
 
-    fn device(&self, id: &str) -> Result<Device> {
-        // Listing cameras is slow on some systems, so an audio device does not wait for them.
-        let find = |list: Result<Vec<Device>>| list.ok()?.into_iter().find(|d| d.id == id);
-        find(self.platform.audio_devices())
-            .or_else(|| find(self.platform.cameras()))
-            .ok_or("Dispositivo indisponível; nenhum outro foi selecionado.".into())
-    }
-
-    /// Runs an action and confirms it by reading the device back.
-    pub fn device_action(&self, request: &DeviceActionRequest) -> Result<Device> {
+    /// Makes a device the default and confirms it by reading the device back.
+    fn set_default_device(&self, id: &str) -> Result<()> {
         let _one_at_a_time = self.device_lock.lock().unwrap();
-        let device = self.device(&request.device_id)?;
-        let action = request.action.as_str();
-        if !device.capabilities.iter().any(|c| c == action) {
+        let find = || self.platform.audio_devices().ok()?.into_iter().find(|d| d.id == id);
+        let device = find().ok_or("Dispositivo indisponível; nenhum outro foi selecionado.")?;
+        if !device.capabilities.iter().any(|c| c == "SET_DEFAULT") {
             return Err("Ação não suportada pelo dispositivo ou sem permissão".into());
         }
-        let flag = || request.boolean_value.ok_or("Informe o estado desejado");
-        if device.kind == CAMERA {
-            let value = if action == "SET_ENABLED" { Some(flag()?) } else { None };
-            self.platform.camera_action(&device, action, value)?;
-        } else {
-            let action = match action {
-                "SET_MUTED" => AudioAction::Muted(flag()?),
-                "SET_LEVEL" => match request.level {
-                    Some(level @ 0..=100) => AudioAction::Level(level),
-                    _ => return Err("Nível deve estar entre 0 e 100".into()),
-                },
-                "SET_DEFAULT" => AudioAction::Default,
-                _ => return Err("Ação desconhecida".into()),
-            };
-            self.platform.audio_action(&device, action)?;
-        }
+        self.platform.audio_action(&device, AudioAction::Default)?;
         for _ in 0..6 {
-            if let Ok(updated) = self.device(&request.device_id) {
-                if confirmed(&updated, request) {
-                    return Ok(updated);
-                }
+            if find().is_some_and(|d| d.is_default == Some(true)) {
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(150));
         }
         Err("O comando foi enviado, mas o estado do dispositivo não foi confirmado. Atualize antes de tentar novamente.".into())
-    }
-}
-
-fn confirmed(device: &Device, request: &DeviceActionRequest) -> bool {
-    let action = request.action.as_str();
-    match action {
-        "SET_ENABLED" => device.enabled == request.boolean_value,
-        "SET_MUTED" => device.muted == request.boolean_value,
-        "SET_LEVEL" => matches!((device.level, request.level), (Some(a), Some(b)) if (a - b).abs() <= 2),
-        "SET_DEFAULT" => device.is_default == Some(true),
-        "REQUEST_CAMERA_ACCESS" => device.settings.get("authorization").is_some_and(|v| v == "authorized"),
-        _ if CAMERA_MODES.contains(&action) => {
-            let (group, mode) = action.rsplit_once('_').unwrap();
-            let key = match group {
-                "FOCUS" => "focusMode",
-                "EXPOSURE" => "exposureMode",
-                _ => "whiteBalanceMode",
-            };
-            device.settings.get(key).is_some_and(|v| *v == mode.to_lowercase())
-        }
-        _ => false,
     }
 }

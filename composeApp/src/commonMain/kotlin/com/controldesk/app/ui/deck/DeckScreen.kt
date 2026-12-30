@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Window
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +85,7 @@ import com.controldesk.app.theme.DeskColors
 import com.controldesk.app.util.rememberBase64Image
 import com.controldesk.app.util.rememberTextFilePicker
 import com.controldesk.app.util.rememberTextFileSaver
+import com.controldesk.app.viewmodel.ConnectionUiState
 import com.controldesk.app.viewmodel.DeckIntent
 import com.controldesk.app.viewmodel.DeckRecording
 import com.controldesk.app.viewmodel.DeckTimer
@@ -108,12 +108,9 @@ private enum class DeckDialog { NewProfile, ProfileSettings, LinkApp, DeletePage
 fun DeckScreen(
     state: DeckUiState,
     timers: Map<String, DeckTimer>,
-    hosts: List<PairedHost>,
-    volumeMuted: Boolean,
-    micMuted: Boolean,
+    connection: ConnectionUiState,
     onIntent: (DeckIntent) -> Unit,
-    onSelectHost: (Int) -> Unit,
-    onShowApps: () -> Unit,
+    onSelectHost: (String) -> Unit,
     onSettings: () -> Unit,
 ) {
     val host = state.host ?: return
@@ -164,10 +161,10 @@ fun DeckScreen(
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 8.dp)) {
             val recording = state.recording
             if (recording != null) RecordingBar(state, recording, onIntent)
-            else DeckTopBar(state, hosts, onIntent, onSelectHost, onShowApps, onSettings, openProfile) { dialog = it }
+            else DeckTopBar(state, connection.hosts, onIntent, onSelectHost, onSettings, openProfile) { dialog = it }
             val profile = state.profile
             when {
-                profile != null -> DeckPages(profile, state, timers, volumeMuted, micMuted, onIntent, Modifier.weight(1f))
+                profile != null -> DeckPages(profile, state, timers, connection.volumeMuted, connection.micMuted, onIntent, Modifier.weight(1f))
                 state.isLoading -> Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() }
                 else -> EmptyDeck(Modifier.weight(1f), openProfile) { dialog = DeckDialog.NewProfile }
             }
@@ -196,8 +193,7 @@ private fun DeckTopBar(
     state: DeckUiState,
     hosts: List<PairedHost>,
     onIntent: (DeckIntent) -> Unit,
-    onSelectHost: (Int) -> Unit,
-    onShowApps: () -> Unit,
+    onSelectHost: (String) -> Unit,
     onSettings: () -> Unit,
     onImport: () -> Unit,
     onDialog: (DeckDialog) -> Unit,
@@ -242,17 +238,16 @@ private fun DeckTopBar(
                 DropdownMenuItem({ Text("Importar perfil") }, onClick = { menu = false; onImport() })
                 if (hosts.size > 1) {
                     HorizontalDivider()
-                    hosts.forEachIndexed { index, host ->
+                    hosts.forEach { host ->
                         DropdownMenuItem(
                             text = { Text(host.name) },
                             trailingIcon = { if (host.id == state.host?.id) Icon(Icons.Default.Done, "Selecionado") },
-                            onClick = { menu = false; onSelectHost(index) },
+                            onClick = { menu = false; onSelectHost(host.id) },
                         )
                     }
                 }
             }
         }
-        BarButton("Apps abertos", onShowApps) { Icon(Icons.Default.Window, null, tint = DeskColors.TextPrimary) }
         if (state.profile != null) {
             BarButton(if (state.isEditing) "Concluir edição" else "Editar deck", { onIntent(DeckIntent.SetEditing(!state.isEditing)) }) {
                 if (state.isEditing) Icon(Icons.Default.Done, null, tint = DeskColors.Mint)

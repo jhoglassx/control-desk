@@ -32,6 +32,9 @@ class AgentRealtimeLifecycleTest {
         getOutputStream().apply { write(reply.toByteArray()); flush() }
     }
 
+    private fun Socket.say(text: String) =
+        getOutputStream().run { write(byteArrayOf(0x81.toByte(), text.length.toByte()) + text.toByteArray()); flush() }
+
     /** The first thing a silent phone sends must be a close frame (or the end of the connection). */
     private fun waitUntilClosed(socket: Socket) {
         val first = try {
@@ -54,10 +57,12 @@ class AgentRealtimeLifecycleTest {
 
             client.connect(host, scope)
             val first = accept(server)
+            first.say(ALIVE)
             connected()
             client.connect(host, scope)
             waitUntilClosed(first)
             val second = accept(server)
+            second.say(ALIVE)
             connected()
             client.disconnect()
             waitUntilClosed(second)
@@ -67,7 +72,24 @@ class AgentRealtimeLifecycleTest {
         http.close()
     }
 
+    @Test
+    fun aComputerThatRefusesTheTokenIsNotConnected() = runBlocking {
+        val http = HttpClient(OkHttp) { installControlDeskPlugins() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        ServerSocket(0).use { server ->
+            val client = AgentRealtimeClient(http)
+            client.connect(PairedHost("h", "PC", "127.0.0.1", server.localPort, OsType.LINUX, 0, "token"), scope)
+            accept(server).say("""{"type":"error","ok":false}""")
+            Thread.sleep(300)
+            assertEquals(RealtimeConnectionState.Connecting, client.connectionState.value)
+            client.disconnect()
+        }
+        scope.cancel()
+        http.close()
+    }
+
     private companion object {
+        const val ALIVE = """{"type":"alive","ok":true}"""
         const val CLOSE_FRAME = 0x88
     }
 }

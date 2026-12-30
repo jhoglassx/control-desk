@@ -2,8 +2,12 @@
 //! `cargo test --test live -- --ignored`. CI runs it on Ubuntu (X11 and GNOME) and Windows.
 #![cfg(any(target_os = "linux", windows))]
 use control_desk_agent::agent::Agent;
-use control_desk_agent::model::{App, CloseRequest, DeckAction, LaunchRequest};
-use control_desk_agent::platform;
+use control_desk_agent::model::{App, DeckAction};
+#[cfg(target_os = "linux")]
+use control_desk_agent::platform::linux::Linux as System;
+#[cfg(windows)]
+use control_desk_agent::platform::windows::Windows as System;
+use control_desk_agent::platform::Platform;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +17,7 @@ const TITLE: &str = "control-desk-live";
 fn wait(agent: &Arc<Agent>, what: &str, test: impl Fn(&[App]) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let apps = agent.running(false).unwrap();
+        let apps = agent.running().unwrap();
         if test(&apps) {
             return;
         }
@@ -25,7 +29,8 @@ fn wait(agent: &Arc<Agent>, what: &str, test: impl Fn(&[App]) -> bool) {
 #[test]
 #[ignore = "opens and closes real windows"]
 fn lists_focuses_and_closes_real_windows() {
-    let agent = Agent::new(platform::native().unwrap());
+    let system = System::new();
+    let agent = Agent::new(Box::new(System::new()));
     let titles = [format!("{TITLE}-one"), format!("{TITLE}-two")];
     // Each window saves what is typed into it.
     let typed = |title: &str| std::env::temp_dir().join(format!("{title}-{}.txt", std::process::id()));
@@ -52,14 +57,8 @@ fn lists_focuses_and_closes_real_windows() {
     let find = |apps: &[App], title: &str| apps.iter().find(|a| a.window_title.as_deref() == Some(title)).cloned();
     wait(&agent, "both windows listed", |apps| titles.iter().all(|t| find(apps, t).is_some()));
     for title in &titles {
-        let window = find(&agent.running(false).unwrap(), title).unwrap();
-        let request = LaunchRequest {
-            target: window.app_name.clone(),
-            pid: window.pid,
-            stable_window_id: window.stable_window_id.clone(),
-            ..Default::default()
-        };
-        agent.launch(&request).unwrap();
+        let window = find(&agent.running().unwrap(), title).unwrap();
+        system.focus_window(&window).unwrap();
         wait(&agent, "requested window is active", |apps| find(apps, title).is_some_and(|w| w.is_active));
     }
     let text = "Ação à moda 😀~\n";
@@ -68,14 +67,8 @@ fn lists_focuses_and_closes_real_windows() {
         |title| std::fs::read_to_string(typed(title)).unwrap_or_default().replace("\r\n", "\n").replace('\u{feff}', "");
     wait(&agent, "text typed into the second window", |_| read(&titles[1]) == text);
     assert_eq!(read(&titles[0]), "", "nothing reaches the other window");
-    let first = find(&agent.running(false).unwrap(), &titles[0]).unwrap();
-    let request = CloseRequest {
-        target: first.app_name,
-        pid: first.pid,
-        stable_window_id: first.stable_window_id,
-        ..Default::default()
-    };
-    agent.close(&request).unwrap();
+    let first = find(&agent.running().unwrap(), &titles[0]).unwrap();
+    system.quit_app(&first).unwrap();
     wait(&agent, "only the requested window closed", |apps| {
         find(apps, &titles[0]).is_none() && find(apps, &titles[1]).is_some()
     });

@@ -4,7 +4,7 @@ use super::{AudioAction, Platform, SUSPEND_BLOCKED, SUSPEND_UNSUPPORTED};
 use crate::keys::{self, Combo, Key, Modifier, Piece};
 use crate::model::*;
 use crate::{files, process, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,7 +26,6 @@ struct RawWindow {
     desktop: Option<String>,
     active: bool,
     minimized: bool,
-    monitor: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,6 +159,31 @@ impl Linux {
             serde_json::from_str(&text).map_err(|_| "Resposta inválida da extensão do GNOME".into())
         } else {
             x11::windows()
+        }
+    }
+
+    /// For the live tests, which type into a window they choose.
+    pub fn focus_window(&self, window: &App) -> Result<()> {
+        let id = window.stable_window_id.as_deref().unwrap_or("");
+        if !self.wayland {
+            return x11::focus(id);
+        }
+        if gnome::<_, bool>("Focus", &(id,))? {
+            Ok(())
+        } else {
+            Err("A janela não está mais disponível. Atualize a lista.".into())
+        }
+    }
+
+    fn close_window(&self, window: &App) -> Result<()> {
+        let id = window.stable_window_id.as_deref().unwrap_or("");
+        if !self.wayland {
+            return x11::close(id);
+        }
+        if gnome::<_, bool>("Close", &(id,))? {
+            Ok(())
+        } else {
+            Err("A janela não está mais disponível. Atualize a lista.".into())
         }
     }
 }
@@ -397,16 +421,11 @@ impl Platform for Linux {
     fn windows(&self) -> Result<Vec<App>> {
         let raw = match self.raw_windows() {
             Ok(raw) => raw,
-            // Without the extension, pins, launching, audio and media still work.
+            // Without the extension, launching, audio and media still work.
             Err(_) if self.wayland => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
         let entries = self.entries();
-        let mut counts: HashMap<i32, i32> = HashMap::new();
-        for window in &raw {
-            *counts.entry(window.pid).or_default() += 1;
-        }
-        let mut positions: HashMap<i32, i32> = HashMap::new();
         Ok(raw
             .into_iter()
             .map(|w| {
@@ -429,7 +448,6 @@ impl Platform for Linux {
                         w.app.clone()
                     }
                 });
-                let index = positions.entry(w.pid).and_modify(|i| *i += 1).or_insert(0);
                 let title = Some(w.title).filter(|t| !t.is_empty());
                 App {
                     name: match &title {
@@ -440,36 +458,14 @@ impl Platform for Linux {
                     app_name,
                     pid: Some(w.pid).filter(|p| *p > 0),
                     window_title: title,
-                    window_index: Some(*index),
-                    ax_window_index: Some(*index + 1),
-                    window_number: Some(*index + 1),
                     stable_window_id: Some(w.id),
-                    window_count: counts.get(&w.pid).copied(),
                     is_active: w.active,
                     is_visible: true,
-                    monitor_index: w.monitor.max(1),
-                    dock_index: -1,
                     bundle_path: w.desktop.or_else(|| entry.map(|e| e.path.clone())),
                     ..Default::default()
                 }
             })
             .collect())
-    }
-
-    fn pinned(&self) -> Vec<App> {
-        let raw = process::run("gsettings", &["get", "org.gnome.shell", "favorite-apps"], SHORT).unwrap_or_default();
-        let entries = self.entries();
-        parse_list(&raw)
-            .iter()
-            .filter_map(|id| entries.iter().find(|e| desktop_id(&e.path) == desktop_id(id)))
-            .map(|e| App {
-                name: e.name.clone(),
-                app_name: e.name.clone(),
-                bundle_path: Some(e.path.clone()),
-                dock_index: -1,
-                ..Default::default()
-            })
-            .collect()
     }
 
     fn installed(&self) -> Vec<(String, String)> {
@@ -479,30 +475,6 @@ impl Platform for Linux {
     fn icon(&self, path: &str) -> Option<Vec<u8>> {
         let entry = self.entries().into_iter().find(|e| e.path == path)?;
         render_icon(&find_icon(&entry.icon, &data_dirs())?)
-    }
-
-    fn focus_window(&self, window: &App) -> Result<()> {
-        let id = window.stable_window_id.as_deref().unwrap_or("");
-        if !self.wayland {
-            return x11::focus(id);
-        }
-        if gnome::<_, bool>("Focus", &(id,))? {
-            Ok(())
-        } else {
-            Err("A janela não está mais disponível. Atualize a lista.".into())
-        }
-    }
-
-    fn close_window(&self, window: &App) -> Result<()> {
-        let id = window.stable_window_id.as_deref().unwrap_or("");
-        if !self.wayland {
-            return x11::close(id);
-        }
-        if gnome::<_, bool>("Close", &(id,))? {
-            Ok(())
-        } else {
-            Err("A janela não está mais disponível. Atualize a lista.".into())
-        }
     }
 
     fn open_app(&self, target: &str, project: Option<&str>) -> Result<()> {
@@ -542,21 +514,8 @@ impl Platform for Linux {
         process::run("kill", &["-TERM", &pid.to_string()], SHORT).map(|_| ())
     }
 
-    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()> {
-        let candidates: &[&str] = match browser {
-            None => &[],
-            Some("firefox") => &["firefox"],
-            Some("edge") => &["microsoft-edge", "microsoft-edge-stable"],
-            Some("safari") => return Err("O Safari só existe no Mac".into()),
-            _ => &["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
-        };
-        let found = candidates.iter().find(|name| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(name).is_file())
-        });
-        if !candidates.is_empty() && found.is_none() {
-            return Err("Este navegador não está instalado".into());
-        }
-        process::spawn_detached(Command::new(found.unwrap_or(&"xdg-open")).arg(url))
+    fn open_url(&self, url: &str) -> Result<()> {
+        process::spawn_detached(Command::new("xdg-open").arg(url))
     }
 
     fn send_keys(&self, combo: &Combo) -> Result<()> {
@@ -648,14 +607,6 @@ impl Platform for Linux {
         pactl(&args).map(|_| ())
     }
 
-    fn cameras(&self) -> Result<Vec<Device>> {
-        camera::list()
-    }
-
-    fn camera_action(&self, device: &Device, action: &str, value: Option<bool>) -> Result<()> {
-        camera::act(device, action, value)
-    }
-
     fn lock(&self) -> Result<()> {
         let setting = ["get", "org.gnome.desktop.lockdown", "disable-lock-screen"];
         if process::run("gsettings", &setting, SHORT).is_ok_and(|v| v == "true") {
@@ -725,12 +676,10 @@ fn parse_audio(raw: &str, direction: &str, default: &str) -> Result<Vec<Device>>
                 id: format!("linux.pulse:{direction}:{name}"),
                 name: row["description"].as_str().unwrap_or(name).into(),
                 kind: if direction == "sink" { AUDIO_OUTPUT } else { AUDIO_INPUT }.into(),
-                adapter: "linux.pulse".into(),
                 capabilities: ["SET_DEFAULT", "SET_MUTED", "SET_LEVEL"].map(String::from).to_vec(),
                 muted: row["mute"].as_bool(),
                 level: average.map(|l| l.clamp(0, 100)),
                 is_default: Some(name == default),
-                ..Default::default()
             })
         })
         .collect())
@@ -813,7 +762,6 @@ mod x11 {
     use std::thread::sleep;
     use std::time::Duration;
     use x11rb::connection::Connection;
-    use x11rb::protocol::randr::ConnectionExt as _;
     use x11rb::protocol::xproto::{
         Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, KeyButMask, Window, KEY_PRESS_EVENT,
         KEY_RELEASE_EVENT,
@@ -1002,8 +950,6 @@ mod x11 {
             .iter()
             .map(|k| display.atom(&format!("_NET_WM_WINDOW_TYPE_{k}")))
             .collect::<Result<_>>()?;
-        let monitors = display.connection.randr_get_monitors(display.root, true).ok().and_then(|c| c.reply().ok());
-        let monitors = monitors.map(|m| m.monitors).unwrap_or_default();
         let mut rows = Vec::new();
         for window in display.values(display.root, "_NET_CLIENT_LIST") {
             let state = display.values(window, "_NET_WM_STATE");
@@ -1017,16 +963,6 @@ mod x11 {
             }
             let class = display.bytes(window, AtomEnum::WM_CLASS.into());
             let class = class.split(|b| *b == 0).nth(1).map(|c| String::from_utf8_lossy(c).into_owned());
-            let geometry = display.connection.get_geometry(window).ok().and_then(|c| c.reply().ok());
-            let position =
-                display.connection.translate_coordinates(window, display.root, 0, 0).ok().and_then(|c| c.reply().ok());
-            let monitor = geometry.zip(position).and_then(|(g, p)| {
-                let (x, y) = (p.dst_x as i32 + g.width as i32 / 2, p.dst_y as i32 + g.height as i32 / 2);
-                monitors.iter().position(|m| {
-                    let (left, top) = (m.x as i32, m.y as i32);
-                    (left..left + m.width as i32).contains(&x) && (top..top + m.height as i32).contains(&y)
-                })
-            });
             rows.push(RawWindow {
                 id: window.to_string(),
                 pid: display.values(window, "_NET_WM_PID").first().map_or(0, |p| *p as i32),
@@ -1035,7 +971,6 @@ mod x11 {
                 desktop: None,
                 active: active == Some(window),
                 minimized: state.contains(&hidden),
-                monitor: monitor.map_or(1, |m| m as i32 + 1),
             });
         }
         Ok(rows)
@@ -1071,116 +1006,6 @@ mod x11 {
             display.key(KEY_RELEASE_EVENT, *code)?;
         }
         Ok(())
-    }
-}
-
-/// V4L2 through `v4l2-ctl`: privacy switch, focus, exposure and white balance when the driver has them.
-mod camera {
-    use super::*;
-
-    /// (mode prefix, settings key, control names, value when automatic, value when locked)
-    const MODES: [(&str, &str, [&str; 2], &str, &str); 3] = [
-        ("FOCUS", "focusMode", ["focus_automatic_continuous", "focus_auto"], "1", "0"),
-        ("EXPOSURE", "exposureMode", ["auto_exposure", "exposure_auto"], "3", "1"),
-        ("WHITE_BALANCE", "whiteBalanceMode", ["white_balance_automatic", "white_balance_temperature_auto"], "1", "0"),
-    ];
-
-    fn control<'a>(controls: &'a BTreeMap<String, String>, names: &[&str; 2]) -> Option<(&'a String, &'a String)> {
-        names.iter().find_map(|n| controls.get_key_value(*n))
-    }
-
-    /// `name 0x... (bool) : default=1 value=1`; inactive or read-only controls are skipped.
-    pub fn parse(raw: &str) -> BTreeMap<String, String> {
-        raw.lines()
-            .filter(|l| {
-                l.contains(" 0x") && !l.contains("read-only") && !l.contains("inactive") && !l.contains("disabled")
-            })
-            .filter_map(|line| {
-                let value = line.split("value=").nth(1)?.split_whitespace().next()?;
-                Some((line.split_whitespace().next()?.to_string(), value.to_string()))
-            })
-            .collect()
-    }
-
-    fn nodes() -> Vec<(String, String, String)> {
-        let Ok(entries) = std::fs::read_dir("/sys/class/video4linux") else { return Vec::new() };
-        let links: Vec<PathBuf> =
-            std::fs::read_dir("/dev/v4l/by-id").into_iter().flatten().flatten().map(|e| e.path()).collect();
-        let mut nodes: Vec<_> = entries
-            .flatten()
-            .filter(|e| std::fs::read_to_string(e.path().join("index")).is_ok_and(|i| i.trim() == "0"))
-            .map(|e| {
-                let node = e.file_name().to_string_lossy().into_owned();
-                let device = format!("/dev/{node}");
-                let stable = links
-                    .iter()
-                    .find(|l| std::fs::canonicalize(l).is_ok_and(|p| p == Path::new(&device)))
-                    .and_then(|l| l.file_name())
-                    .map_or(node, |n| n.to_string_lossy().into_owned());
-                let name = std::fs::read_to_string(e.path().join("name")).unwrap_or_default().trim().to_string();
-                (format!("linux.v4l2:{stable}"), name, device)
-            })
-            .collect();
-        nodes.sort();
-        nodes
-    }
-
-    pub fn describe(id: String, name: String, controls: &BTreeMap<String, String>, notice: Option<String>) -> Device {
-        let mut capabilities = Vec::new();
-        let mut settings = BTreeMap::new();
-        let privacy = controls.get("privacy");
-        if privacy.is_some() {
-            capabilities.push("SET_ENABLED".to_string());
-        }
-        for (prefix, key, names, _, locked) in MODES {
-            if let Some((_, value)) = control(controls, &names) {
-                capabilities.extend([format!("{prefix}_LOCKED"), format!("{prefix}_CONTINUOUS")]);
-                settings.insert(key.into(), if value == locked { "locked" } else { "continuous" }.into());
-            }
-        }
-        let notice =
-            notice.or_else(|| capabilities.is_empty().then(|| "O driver desta câmera não oferece controles.".into()));
-        Device {
-            id,
-            name,
-            kind: CAMERA.into(),
-            adapter: "linux.v4l2".into(),
-            capabilities,
-            enabled: privacy.map(|p| p == "0"),
-            notice,
-            settings,
-            ..Default::default()
-        }
-    }
-
-    pub fn list() -> Result<Vec<Device>> {
-        Ok(nodes()
-            .into_iter()
-            .map(|(id, name, device)| match process::run("v4l2-ctl", &["-d", &device, "--list-ctrls"], SHORT) {
-                Ok(raw) => describe(id, name, &parse(&raw), None),
-                Err(_) => describe(
-                    id,
-                    name,
-                    &BTreeMap::new(),
-                    Some("Instale o pacote v4l-utils para controlar a câmera.".into()),
-                ),
-            })
-            .collect())
-    }
-
-    pub fn act(device: &Device, action: &str, value: Option<bool>) -> Result<()> {
-        let (_, _, node) = nodes().into_iter().find(|n| n.0 == device.id).ok_or("Câmera removida")?;
-        let controls = parse(&process::run("v4l2-ctl", &["-d", &node, "--list-ctrls"], SHORT)?);
-        let setting = if action == "SET_ENABLED" {
-            format!("privacy={}", if value == Some(true) { 0 } else { 1 })
-        } else {
-            let (prefix, mode) = action.rsplit_once('_').ok_or("Ação de câmera inválida")?;
-            let (_, _, names, auto, locked) =
-                MODES.into_iter().find(|m| m.0 == prefix).ok_or("Ação de câmera inválida")?;
-            let (name, _) = control(&controls, &names).ok_or("Controle indisponível nesta câmera")?;
-            format!("{name}={}", if mode == "LOCKED" { locked } else { auto })
-        };
-        process::run("v4l2-ctl", &["-d", &node, "--set-ctrl", &setting], SHORT).map(|_| ())
     }
 }
 
@@ -1223,16 +1048,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_pulse_and_camera_output() {
+    fn parses_pulse_output() {
         let raw = r#"[{"name":"out","description":"Fone","mute":false,"volume":{"l":{"value_percent":"40%"},"r":{"value_percent":"60%"}}}]"#;
         let device = &parse_audio(raw, "sink", "out").unwrap()[0];
         assert_eq!((device.level, device.muted, device.is_default), (Some(50), Some(false), Some(true)));
         assert!(parse_audio(&raw.replace("\"out\"", "\"x.monitor\""), "source", "").unwrap().is_empty());
-        let controls = camera::parse("  focus_automatic_continuous 0x009a090c (bool) : default=1 value=1\n  auto_exposure 0x009a0901 (menu) : min=0 max=3 default=3 value=1 (Manual Mode)\n  privacy 0x009a0910 (bool) : default=0 value=0 flags=read-only\n");
-        let camera = camera::describe("id".into(), "Cam".into(), &controls, None);
-        assert_eq!(camera.settings["focusMode"], "continuous");
-        assert_eq!(camera.settings["exposureMode"], "locked");
-        assert_eq!(camera.enabled, None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ const HELP: &str = "Control Desk Agent
   control-desk-agent            inicia o agente e abre a tela de configuração
   control-desk-agent run        inicia sem abrir a configuração
   control-desk-agent autostart on|off
-  control-desk-agent allow-windows  pede ou instala a permissão de controlar janelas
+  control-desk-agent allow-windows  pede ou instala a permissão de acesso às janelas
   control-desk-agent windows    mostra o que o agente enxerga (diagnóstico)
   control-desk-agent version
 
@@ -44,15 +44,12 @@ fn main() {
 fn diagnose() -> Result<()> {
     let agent = Agent::new(platform::native()?);
     println!("sistema: {}  acesso às janelas: {:?}", agent.platform().os_name(), agent.platform().window_access());
-    for app in agent.running(true)? {
+    for app in agent.running()? {
         println!(
-            "{} {} id={} monitor={} fixo={} ícone={}",
+            "{} {} id={}",
             if app.is_active { "*" } else { " " },
             app.name,
             app.stable_window_id.as_deref().unwrap_or("-"),
-            app.monitor_index,
-            app.is_dock_pinned,
-            app.icon_base64.is_some(),
         );
     }
     let catalog = agent.devices();
@@ -69,7 +66,7 @@ fn diagnose() -> Result<()> {
 fn open_settings(port: u16) {
     let url = format!("http://127.0.0.1:{port}/");
     if let Ok(platform) = platform::native() {
-        let _ = platform.open_url(&url, None);
+        let _ = platform.open_url(&url);
     }
 }
 

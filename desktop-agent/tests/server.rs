@@ -34,13 +34,9 @@ fn window(app: &str, pid: i32, id: &str, title: &str, active: bool) -> App {
         app_name: app.into(),
         pid: Some(pid),
         window_title: Some(title.into()),
-        ax_window_index: Some(1),
         stable_window_id: Some(id.into()),
-        window_count: Some(1),
         is_active: active,
         is_visible: true,
-        monitor_index: 1,
-        dock_index: -1,
         bundle_path: Some(format!("/apps/{app}")),
         ..Default::default()
     }
@@ -51,12 +47,10 @@ fn device(id: &str, kind: &str, capabilities: &[&str]) -> Device {
         id: id.into(),
         name: id.into(),
         kind: kind.into(),
-        adapter: "fake".into(),
         capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
         muted: capabilities.contains(&"SET_MUTED").then_some(false),
         level: Some(50),
         is_default: Some(true),
-        ..Default::default()
     }
 }
 
@@ -80,28 +74,11 @@ impl Platform for Fake {
     fn windows(&self) -> Result<Vec<App>> {
         Ok(self.windows.lock().unwrap().clone())
     }
-    fn pinned(&self) -> Vec<App> {
-        ["Code", "Mail"]
-            .map(|n| App {
-                name: n.into(),
-                app_name: n.into(),
-                bundle_path: Some(format!("/apps/{n}")),
-                ..Default::default()
-            })
-            .to_vec()
-    }
     fn installed(&self) -> Vec<(String, String)> {
         vec![("Mail".into(), "/apps/Mail".into())]
     }
     fn icon(&self, _: &str) -> Option<Vec<u8>> {
         Some(vec![1, 2, 3])
-    }
-    fn focus_window(&self, w: &App) -> Result<()> {
-        self.note(format!("focus {}", w.stable_window_id.as_deref().unwrap()))
-    }
-    fn close_window(&self, w: &App) -> Result<()> {
-        self.windows.lock().unwrap().retain(|x| x.stable_window_id != w.stable_window_id);
-        self.note(format!("close {}", w.stable_window_id.as_deref().unwrap()))
     }
     fn open_app(&self, target: &str, project: Option<&str>) -> Result<()> {
         self.note(format!("open {target} {project:?}"))
@@ -109,8 +86,8 @@ impl Platform for Fake {
     fn quit_app(&self, app: &App) -> Result<()> {
         self.note(format!("quit {}", app.app_name))
     }
-    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()> {
-        self.note(format!("url {url} {browser:?}"))
+    fn open_url(&self, url: &str) -> Result<()> {
+        self.note(format!("url {url}"))
     }
     fn send_keys(&self, combo: &Combo) -> Result<()> {
         self.note(format!("keys {:?}", combo.key))
@@ -134,20 +111,15 @@ impl Platform for Fake {
         Ok(self.audio.lock().unwrap().clone())
     }
     fn audio_action(&self, target: &Device, action: AudioAction) -> Result<()> {
-        for d in self.audio.lock().unwrap().iter_mut().filter(|d| d.id == target.id) {
+        for d in self.audio.lock().unwrap().iter_mut().filter(|d| d.kind == target.kind) {
             match action {
-                AudioAction::Level(level) => d.level = Some(level),
-                AudioAction::Muted(muted) => d.muted = Some(muted),
-                AudioAction::Default => {}
+                AudioAction::Default => d.is_default = Some(d.id == target.id),
+                AudioAction::Level(level) if d.id == target.id => d.level = Some(level),
+                AudioAction::Muted(muted) if d.id == target.id => d.muted = Some(muted),
+                _ => {}
             }
         }
         self.note(format!("{} {action:?}", target.id))
-    }
-    fn cameras(&self) -> Result<Vec<Device>> {
-        Err("sem câmera".into())
-    }
-    fn camera_action(&self, _: &Device, _: &str, _: Option<bool>) -> Result<()> {
-        Ok(())
     }
     fn lock(&self) -> Result<()> {
         self.note("lock".into())
@@ -169,10 +141,17 @@ struct Setup {
 }
 
 async fn start() -> Setup {
+    start_with_tokens("").await
+}
+
+/// `tokens` are phones that were already paired, one per line.
+async fn start_with_tokens(tokens: &str) -> Setup {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("cd-server-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agent_tokens.txt"), tokens).unwrap();
     let auth = Arc::new(Auth::open(&dir).unwrap());
     let log = Log::default();
     let awake = Arc::default();
@@ -188,6 +167,7 @@ async fn start() -> Setup {
         audio: Mutex::new(vec![
             device("out", AUDIO_OUTPUT, &["SET_LEVEL", "SET_MUTED"]),
             device("in", AUDIO_INPUT, &["SET_LEVEL"]),
+            Device { is_default: Some(false), ..device("fone", AUDIO_OUTPUT, &["SET_DEFAULT", "SET_LEVEL"]) },
         ]),
     };
     std::fs::create_dir(dir.join("home")).unwrap();
@@ -254,20 +234,9 @@ async fn setup_is_only_for_this_computers_user() {
 async fn every_phone_route_needs_a_token() {
     let s = start().await;
     for (method, path) in [
-        ("GET", "/apps/running"),
         ("GET", "/apps/installed"),
         ("GET", "/devices"),
-        ("GET", "/system/audio"),
-        ("POST", "/apps/launch"),
-        ("POST", "/apps/close"),
         ("POST", "/files/browse"),
-        ("POST", "/browser/open"),
-        ("POST", "/browser/close"),
-        ("POST", "/browser/tabs/switch"),
-        ("POST", "/devices/actions"),
-        ("POST", "/system/volume"),
-        ("POST", "/system/mic"),
-        ("POST", "/input/hotkey"),
         ("GET", "/deck"),
         ("PUT", "/deck"),
         ("POST", "/deck/run"),
@@ -279,97 +248,68 @@ async fn every_phone_route_needs_a_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lists_windows_with_pins_and_icons() {
+async fn deck_opens_applications_projects_and_addresses() {
     let s = start().await;
     let token = s.pair().await;
-    let (status, reply) = s.call(&token, "GET", "/apps/running?icons=1", json!({})).await;
-    assert_eq!(status, 200);
-    let apps = reply["apps"].as_array().unwrap();
-    assert_eq!(apps.len(), 5);
-    assert_eq!((&apps[0]["isDockPinned"], &apps[0]["dockIndex"]), (&json!(true), &json!(0)));
-    assert_eq!(apps[0]["iconBase64"], "AQID");
-    assert_eq!((&apps[4]["appName"], &apps[4]["isVisible"]), (&json!("Mail"), &json!(false)));
-    assert!(apps[4].get("pid").is_none(), "absent values are omitted, not null");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn commands_reach_exactly_the_requested_window() {
-    let s = start().await;
-    let token = s.pair().await;
-    let launch = |body| s.call(&token, "POST", "/apps/launch", body);
-    let close = |body| s.call(&token, "POST", "/apps/close", body);
-
-    assert_eq!(launch(json!({"target":"Code","stableWindowId":"b","pid":10})).await.0, 200);
-    assert_eq!(s.last(), "focus b");
-    assert_eq!(launch(json!({"target":"Code","pid":10,"windowTitle":"one"})).await.0, 200);
-    assert_eq!(s.last(), "focus a");
-
-    let before = s.log.lock().unwrap().len();
-    assert_eq!(launch(json!({"target":"Code","stableWindowId":"gone","pid":10})).await.0, 500);
-    assert_eq!(launch(json!({"target":"Code","stableWindowId":"b","pid":99})).await.0, 500);
-    assert_eq!(close(json!({"target":"Code"})).await.0, 500, "two windows are ambiguous");
-    assert_eq!(launch(json!({"target":"-n"})).await.0, 500);
-    assert_eq!(launch(json!({"target":"Code","projectPath":"relative"})).await.0, 500);
-    assert_eq!(s.log.lock().unwrap().len(), before, "refused commands do nothing");
-
-    let folder = std::env::temp_dir().to_string_lossy().into_owned();
-    let body = json!({"target":"Code","bundlePath":"/apps/Code","projectPath":folder,"stableWindowId":"b"});
-    assert_eq!(launch(body).await.0, 200);
-    assert!(s.last().starts_with("open /apps/Code Some("), "a project opens instead of focusing");
-
-    let (_, reply) = close(json!({"target":"Code","stableWindowId":"b","pid":10})).await;
-    assert_eq!(s.last(), "close b");
-    assert_eq!(reply["apps"].as_array().unwrap().len(), 4);
-    assert_eq!(close(json!({"target":"Code"})).await.0, 200);
-    assert_eq!(s.last(), "quit Code");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn browser_input_cannot_become_a_command() {
-    let s = start().await;
-    let token = s.pair().await;
+    let run = |kind: &str, value: &str, extra: &str| {
+        let steps = json!({ "actions": [{ "type": kind, "value": value, "extra": extra }] });
+        let (s, token) = (&s, &token);
+        async move { s.call(token, "POST", "/deck/run", steps).await.0 }
+    };
+    assert_eq!(run("open", "-n", "").await, 500);
+    assert_eq!(run("open", "/apps/Code", "relative").await, 500);
+    assert_eq!(run("open", "/apps/Code", &s.dir.join("missing").to_string_lossy()).await, 500);
     for url in ["file:///etc/passwd", "javascript:alert(1)", "-a Calculator", "https://a b", "https://a\"b"] {
-        assert_eq!(s.call(&token, "POST", "/browser/open", json!({ "url": url })).await.0, 500, "{url}");
+        assert_eq!(run("website", url, "").await, 500, "{url}");
     }
-    let attack = json!({"browser":"Finder\" to quit\ndo shell script \"id"});
-    assert_eq!(s.call(&token, "POST", "/browser/close", attack).await.0, 500);
-    assert!(s.log.lock().unwrap().is_empty());
-    let good = json!({"url":"https://example.com/?a=1&b=2","browser":"chrome"});
-    assert_eq!(s.call(&token, "POST", "/browser/open", good).await.0, 200);
-    assert_eq!(s.last(), "url https://example.com/?a=1&b=2 Some(\"chrome\")");
-    assert_eq!(s.call(&token, "POST", "/browser/tabs/switch", json!({"action":"next"})).await.0, 200);
-    assert_eq!(s.last(), "keys Tab");
-    assert_eq!(s.call(&token, "POST", "/browser/close", json!({})).await.0, 200);
-    assert_eq!(s.last(), "quit Google Chrome");
-    let before = s.log.lock().unwrap().len();
-    assert_eq!(s.call(&token, "POST", "/browser/close", json!({"browser":"edge"})).await.0, 200);
-    assert_eq!(s.log.lock().unwrap().len(), before, "another application is never closed");
+    assert!(s.log.lock().unwrap().is_empty(), "refused steps do nothing");
+
+    let folder = s.dir.to_string_lossy().into_owned();
+    assert_eq!(run("open", " /apps/Code ", &folder).await, 200);
+    assert_eq!(s.last(), format!("open /apps/Code {:?}", Some(&folder)));
+    assert_eq!(run("website", "https://example.com/?a=1&b=2", "").await, 200);
+    assert_eq!(s.last(), "url https://example.com/?a=1&b=2");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn audio_levels_and_mute() {
+async fn deck_controls_volume_microphone_and_the_default_output() {
     let s = start().await;
     let token = s.pair().await;
-    let audio = || async { s.call(&token, "GET", "/system/audio", json!({})).await.1 };
-    s.call(&token, "POST", "/system/volume", json!({"mute":true})).await;
-    assert_eq!(audio().await["volumeMuted"], true);
-    s.call(&token, "POST", "/system/volume", json!({"delta":2000000000})).await;
-    let now = audio().await;
-    assert_eq!((&now["volumeLevel"], &now["volumeMuted"]), (&json!(100), &json!(false)));
+    let run = |kind: &str, value: &str| {
+        let steps = json!({ "actions": [{ "type": kind, "value": value }] });
+        let (s, token) = (&s, &token);
+        async move { s.call(token, "POST", "/deck/run", steps).await.0 }
+    };
+    let state = |id: &'static str| {
+        let (s, token) = (&s, &token);
+        async move {
+            let reply = s.call(token, "GET", "/devices", json!({})).await.1;
+            let device = reply["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap().clone();
+            (device["level"].as_i64().unwrap(), device["muted"].as_bool(), device["isDefault"] == true)
+        }
+    };
+    assert_eq!(run("volume", "mute").await, 200);
+    assert_eq!(state("out").await, (50, Some(true), true));
+    assert_eq!(run("volume", "+2000000000").await, 200);
+    assert_eq!(state("out").await, (100, Some(false), true), "a new level unmutes");
     // This microphone has no mute switch, so its level is used.
-    s.call(&token, "POST", "/system/mic", json!({"toggle":true})).await;
-    assert_eq!(audio().await["micMuted"], true);
-    s.call(&token, "POST", "/system/mic", json!({"toggle":true})).await;
-    assert_eq!(audio().await["micLevel"], 75);
-    let action = json!({"deviceId":"out","action":"SET_LEVEL","level":30});
-    let (status, reply) = s.call(&token, "POST", "/devices/actions", action).await;
-    assert_eq!((status, &reply["device"]["level"]), (200, &json!(30)));
-    let action = json!({"deviceId":"other","action":"SET_LEVEL","level":30});
-    assert_eq!(s.call(&token, "POST", "/devices/actions", action).await.0, 500);
+    assert_eq!(run("mic", "mute").await, 200);
+    assert_eq!(state("in").await, (0, None, true));
+    assert_eq!(run("mic", "mute").await, 200);
+    assert_eq!(state("in").await, (75, None, true));
+    assert_eq!(run("mic", "-5").await, 200);
+    assert_eq!(state("in").await, (70, None, true));
+
+    assert_eq!(run("output", "other").await, 500);
+    assert_eq!(run("input", "in").await, 500, "this device cannot be chosen");
+    assert_eq!(run("output", "fone").await, 200);
+    assert_eq!(run("volume", "30").await, 200);
+    assert_eq!(state("fone").await, (30, None, true));
+    assert_eq!(state("out").await, (100, Some(false), false));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn websocket_snapshot_commands_updates_and_revocation() {
+async fn websocket_pushes_ignores_messages_and_ends_on_revocation() {
     let s = start().await;
     let token = s.pair().await;
     let url = format!("ws://127.0.0.1:{}/ws?token={token}", s.port);
@@ -379,7 +319,7 @@ async fn websocket_snapshot_commands_updates_and_revocation() {
         S: StreamExt<Item = std::result::Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
     {
         loop {
-            match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("reply in time")? {
+            match tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("message in time")? {
                 Ok(Message::Text(text)) => return serde_json::from_str(&text).ok(),
                 Ok(Message::Close(_)) | Err(_) => return None,
                 _ => {}
@@ -387,30 +327,38 @@ async fn websocket_snapshot_commands_updates_and_revocation() {
         }
     }
     let hello = next(&mut ws).await.unwrap();
-    assert_eq!((&hello["type"], &hello["accessibilityEnabled"]), (&json!("apps"), &json!(true)));
+    assert_eq!(hello["type"], "apps");
+    let apps = hello["apps"].as_array().unwrap();
+    let active: Vec<_> = apps.iter().map(|a| a["isActive"] == true && a["isVisible"] == true).collect();
+    assert_eq!(active, [true, false, false, false]);
+    assert_eq!((&apps[0]["appName"], &apps[0]["bundlePath"]), (&json!("Code"), &json!("/apps/Code")));
+    assert!(apps[0].get("iconBase64").is_none() && hello.get("audio").is_none(), "absent values are omitted, not null");
     assert_eq!(next(&mut ws).await.unwrap()["type"], "audio");
 
-    let mut replies = Vec::new();
     for message in [
         r#"{"type":"launch","id":"1","launch":{"target":"Code","stableWindowId":"b","pid":10}}"#,
-        r#"{"type":"close","id":"2","close":{"target":"Code","stableWindowId":"gone"}}"#,
-        r#"{"type":"hotkey","id":"3","hotkey":{"keys":"primary+shift+m"}}"#,
-        r#"{"type":"volume","id":"4","volume":{"level":12}}"#,
+        r#"{"type":"hotkey","id":"2","hotkey":{"keys":"primary+shift+m"}}"#,
+        r#"{"type":"volume","volume":"loud"}"#,
+        r#"{"type":"ping","id":"3"}"#,
         "not json",
-        r#"{"type":"ping","id":"5"}"#,
     ] {
         ws.send(Message::text(message)).await.unwrap();
     }
-    let mut pushed_level = Value::Null;
-    while !replies.iter().any(|r: &Value| r["id"] == "5") || pushed_level != 12 {
+    ws.send(Message::binary(vec![0, 255])).await.unwrap();
+    let steps = json!({ "actions": [{ "type": "volume", "value": "12" }, { "type": "mic", "value": "mute" }] });
+    assert_eq!(s.call(&token, "POST", "/deck/run", steps).await.0, 200);
+    let silent = json!({ "volumeLevel": 12, "volumeMuted": false, "micMuted": true, "micLevel": 0 });
+    let (mut icons, mut audio, mut alive) = (false, false, false);
+    while !(icons && audio && alive) {
         let message = next(&mut ws).await.unwrap();
-        if message["type"] == "audio" {
-            pushed_level = message["audio"]["volumeLevel"].clone();
+        match message["type"].as_str().unwrap() {
+            "apps" => icons |= message["apps"][0]["iconBase64"] == "AQID",
+            "audio" => audio |= message["audio"] == silent,
+            "alive" => alive = message["ok"] == true,
+            other => panic!("unexpected {other}"),
         }
-        replies.push(message);
     }
-    let kind = |id: &str| replies.iter().find(|r| r["id"] == id).unwrap()["type"].clone();
-    assert_eq!([kind("1"), kind("2"), kind("3"), kind("4"), kind("5")], ["ack", "error", "ack", "ack", "pong"]);
+    assert_eq!(*s.log.lock().unwrap(), ["out Level(12)", "in Level(0)"], "messages from the phone do nothing");
 
     let id = s.auth.paired()[0].id.clone();
     let body = json!({ "id": id }).to_string();
@@ -463,7 +411,7 @@ async fn deck_key_runs_its_steps_in_order() {
         [
             "open /apps/Mail None",
             "keys Char('n')",
-            "url https://example.com None",
+            "url https://example.com",
             "out Level(55)",
             "out Muted(true)",
             "quit Code"

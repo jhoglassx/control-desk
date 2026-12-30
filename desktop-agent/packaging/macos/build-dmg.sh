@@ -7,7 +7,6 @@
 # CONTROL_DESK_NOTARY_PROFILE notarytool keychain profile; removes the first-opening warning.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-native=native/macos
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app="target/Control Desk.app"
 dmg=target/ControlDesk-Mac.dmg
@@ -18,9 +17,6 @@ cargo build --release --locked --target aarch64-apple-darwin --target x86_64-app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/control-desk-agent -output "$app/Contents/MacOS/control-desk-agent"
-xcrun clang -fobjc-arc -fblocks -arch arm64 -arch x86_64 -framework Foundation -framework AVFoundation \
-  "$native/CameraControl.m" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
-  -Xlinker "$native/CameraControl-Info.plist" -o "$app/Contents/MacOS/control-desk-camera"
 
 iconset=target/icon.iconset
 mkdir -p "$iconset"
@@ -43,15 +39,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${version%%-*}</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSCameraUsageDescription</key><string>Ajustar foco, exposição e balanço de branco. Nenhum vídeo é gravado.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Conectar o seu celular a este Mac pela rede local.</string>
   <key>NSBonjourServices</key><array><string>_controldesk._tcp</string></array>
 </dict></plist>
 PLIST
 sign=(codesign --force --options runtime --sign "$identity")
 [ "$identity" = - ] || sign+=(--timestamp)
-"${sign[@]}" --entitlements "$native/camera-entitlements.plist" "$app/Contents/MacOS/control-desk-camera"
-"${sign[@]}" --entitlements "$native/camera-entitlements.plist" "$app"
+"${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 
 stage=target/dmg

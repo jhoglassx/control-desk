@@ -28,8 +28,8 @@ Homepage: https://github.com/jhoglassx/control-desk
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: libc6 (>= 2.35), curl, xdg-utils, pulseaudio-utils, mpg123, v4l-utils, pkexec | policykit-1
+Depends: libc6 (>= 2.35), curl, xdg-utils, pulseaudio-utils, mpg123, pkexec | policykit-1
 Description: Controle este computador pelo celular
- Abre e alterna aplicativos e janelas e ajusta som e câmera pela rede local.
+ Abre e fecha aplicativos, envia atalhos e textos e ajusta o som pela rede local.
 CONTROL
 dpkg-deb --build --root-owner-group "$root" target/ControlDesk-Ubuntu.deb

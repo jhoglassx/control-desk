@@ -1,6 +1,6 @@
 //! macOS: NSWorkspace for applications, Accessibility for windows, CoreAudio for sound.
 #![allow(unused_unsafe)]
-use super::{AudioAction, Platform, CAMERA_MODES, SUSPEND_BLOCKED, SUSPEND_UNSUPPORTED};
+use super::{AudioAction, Platform, SUSPEND_BLOCKED, SUSPEND_UNSUPPORTED};
 use crate::keys::{self, Combo, Key, Modifier, Piece};
 use crate::model::*;
 use crate::{process, Result};
@@ -18,7 +18,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSDictionary, NSObject, NSPoint, NSRect, NSSize, NSString};
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -26,28 +26,12 @@ use std::time::{Duration, Instant};
 type AXUIElementRef = *const c_void;
 type CGEventRef = *mut c_void;
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-struct Rect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(element: AXUIElementRef, name: CFStringRef, value: *mut CFTypeRef) -> i32;
-    fn AXUIElementSetAttributeValue(element: AXUIElementRef, name: CFStringRef, value: CFTypeRef) -> i32;
-    fn AXUIElementPerformAction(element: AXUIElementRef, name: CFStringRef) -> i32;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, seconds: f32) -> i32;
-    /// Private but stable since 10.6; gives the CGWindowID behind an accessibility window.
-    fn _AXUIElementGetWindow(element: AXUIElementRef, id: *mut u32) -> i32;
-    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
-    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
-    fn CGDisplayBounds(display: u32) -> Rect;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> CGEventRef;
     fn CGEventSetFlags(event: CGEventRef, flags: u64);
     fn CGEventKeyboardSetUnicodeString(event: CGEventRef, length: usize, text: *const u16);
@@ -158,33 +142,6 @@ impl Element {
         self.get(name).and_then(|v| v.downcast::<CFBoolean>()).is_some_and(bool::from)
     }
 
-    fn set(&self, name: &str, value: bool) -> bool {
-        let name = CFString::new(name);
-        let value = CFBoolean::from(value);
-        unsafe { AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef()) == 0 }
-    }
-
-    fn perform(&self, action: &str) -> bool {
-        let action = CFString::new(action);
-        unsafe { AXUIElementPerformAction(self.0, action.as_concrete_TypeRef()) == 0 }
-    }
-
-    fn window_id(&self) -> Option<u32> {
-        let mut id = 0;
-        (unsafe { _AXUIElementGetWindow(self.0, &mut id) } == 0 && id != 0).then_some(id)
-    }
-
-    fn frame(&self) -> Rect {
-        let mut rect = Rect::default();
-        if let Some(value) = self.get("AXPosition") {
-            unsafe { AXValueGetValue(value.as_CFTypeRef(), 1, (&mut rect.x as *mut f64).cast()) };
-        }
-        if let Some(value) = self.get("AXSize") {
-            unsafe { AXValueGetValue(value.as_CFTypeRef(), 2, (&mut rect.w as *mut f64).cast()) };
-        }
-        rect
-    }
-
     fn windows(&self) -> Vec<Element> {
         let Some(value) = self.get("AXWindows") else { return Vec::new() };
         if value.type_of() != CFArray::<CFType>::type_id() {
@@ -199,39 +156,6 @@ impl Element {
             })
             .collect()
     }
-}
-
-fn displays() -> Vec<Rect> {
-    let mut ids = [0u32; 16];
-    let mut count = 0;
-    unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) };
-    ids[..count as usize].iter().map(|id| unsafe { CGDisplayBounds(*id) }).collect()
-}
-
-fn monitor_of(window: Rect, displays: &[Rect]) -> i32 {
-    let overlap = |d: &Rect| {
-        let w = (window.x + window.w).min(d.x + d.w) - window.x.max(d.x);
-        let h = (window.y + window.h).min(d.y + d.h) - window.y.max(d.y);
-        w.max(0.0) * h.max(0.0)
-    };
-    let mut best = (0, 0.0);
-    for (index, display) in displays.iter().enumerate() {
-        let area = overlap(display);
-        if area > best.1 {
-            best = (index, area);
-        }
-    }
-    best.0 as i32 + 1
-}
-
-fn find_window(app: &App) -> Result<Element> {
-    let pid = app.pid.ok_or("Janela sem processo")?;
-    let id = app.stable_window_id.as_deref();
-    Element::application(pid)
-        .windows()
-        .into_iter()
-        .find(|w| w.window_id().map(|v| v.to_string()).as_deref() == id && id.is_some())
-        .ok_or("A janela não está mais disponível. Atualize a lista.".into())
 }
 
 const PMSET: &str = "/usr/bin/pmset";
@@ -314,7 +238,6 @@ impl Platform for Mac {
 
     fn windows(&self) -> Result<Vec<App>> {
         let trusted = Self::trusted(false);
-        let displays = displays();
         Ok(autoreleasepool(|_| {
             let workspace = unsafe { NSWorkspace::sharedWorkspace() };
             let front = unsafe { workspace.frontmostApplication() }.map(|a| unsafe { a.processIdentifier() });
@@ -330,9 +253,7 @@ impl Platform for Mac {
                     name: name.clone(),
                     app_name: name.clone(),
                     pid: Some(pid),
-                    window_count: Some(0),
                     bundle_path: path,
-                    dock_index: -1,
                     ..Default::default()
                 };
                 let windows = if trusted { Element::application(pid).windows() } else { Vec::new() };
@@ -341,7 +262,6 @@ impl Platform for Mac {
                     rows.push(App { is_active: !trusted && front == Some(pid), is_visible: !trusted, ..base });
                     continue;
                 }
-                let count = windows.len() as i32;
                 let minimized: Vec<bool> = windows.iter().map(|w| w.flag("AXMinimized")).collect();
                 let main = (0..windows.len())
                     .find(|i| !minimized[*i] && windows[*i].flag("AXMain"))
@@ -356,27 +276,14 @@ impl Platform for Mac {
                     rows.push(App {
                         name: label,
                         window_title: title,
-                        window_index: Some(index as i32),
-                        ax_window_index: Some(index as i32 + 1),
-                        window_number: Some(index as i32 + 1),
-                        stable_window_id: window.window_id().map(|id| id.to_string()),
-                        window_count: Some(count),
                         is_active: front == Some(pid) && main == Some(index),
                         is_visible: true,
-                        monitor_index: monitor_of(window.frame(), &displays),
                         ..base.clone()
                     });
                 }
             }
             rows
         }))
-    }
-
-    fn pinned(&self) -> Vec<App> {
-        let file = crate::files::home().join("Library/Preferences/com.apple.dock.plist");
-        let Ok(value) = plist::Value::from_file(file) else { return Vec::new() };
-        let items = value.as_dictionary().and_then(|d| d.get("persistent-apps")).and_then(|v| v.as_array());
-        items.map_or(Vec::new(), |items| items.iter().filter_map(dock_item).collect())
     }
 
     fn installed(&self) -> Vec<(String, String)> {
@@ -407,33 +314,6 @@ impl Platform for Mac {
         })
     }
 
-    fn focus_window(&self, app: &App) -> Result<()> {
-        let window = find_window(app)?;
-        if window.flag("AXMinimized") {
-            window.set("AXMinimized", false);
-        }
-        window.set("AXMain", true);
-        let raised = window.perform("AXRaise");
-        let fronted = Element::application(app.pid.unwrap_or(0)).set("AXFrontmost", true);
-        if raised && fronted {
-            Ok(())
-        } else {
-            Err("O macOS não confirmou o foco da janela".into())
-        }
-    }
-
-    fn close_window(&self, app: &App) -> Result<()> {
-        let window = find_window(app)?;
-        let button = window.get("AXCloseButton").ok_or("Esta janela não pode ser fechada pelo sistema")?;
-        let raw = button.as_CFTypeRef();
-        std::mem::forget(button); // ownership moves to Element
-        if Element(raw).perform("AXPress") {
-            Ok(())
-        } else {
-            Err("O macOS não confirmou o fechamento da janela".into())
-        }
-    }
-
     fn open_app(&self, target: &str, project: Option<&str>) -> Result<()> {
         if target.contains('/') && !(target.to_lowercase().ends_with(".app") && Path::new(target).is_dir()) {
             return Err("O aplicativo não está mais neste caminho. Atualize o atalho.".into());
@@ -459,25 +339,8 @@ impl Platform for Mac {
         }
     }
 
-    fn open_url(&self, url: &str, browser: Option<&str>) -> Result<()> {
-        let app = browser.map(|b| match b {
-            "safari" => "Safari",
-            "firefox" => "Firefox",
-            "edge" => "Microsoft Edge",
-            _ => "Google Chrome",
-        });
-        let mut args = Vec::new();
-        if let Some(app) = app {
-            args.extend(["-a", app]);
-        }
-        args.push(url);
-        process::run("/usr/bin/open", &args, Duration::from_secs(8)).map(|_| ()).map_err(|e| {
-            if e.contains("Unable to find application") {
-                "Este navegador não está instalado".into()
-            } else {
-                e
-            }
-        })
+    fn open_url(&self, url: &str) -> Result<()> {
+        process::run("/usr/bin/open", &[url], Duration::from_secs(8)).map(|_| ())
     }
 
     fn send_keys(&self, combo: &Combo) -> Result<()> {
@@ -544,18 +407,6 @@ impl Platform for Mac {
         audio::act(device, action)
     }
 
-    fn cameras(&self) -> Result<Vec<Device>> {
-        let helper = camera_helper().ok_or("Módulo de câmera ausente nesta instalação")?;
-        let raw = process::run(&helper.to_string_lossy(), &["discover"], Duration::from_secs(10))?;
-        parse_cameras(&raw)
-    }
-
-    fn camera_action(&self, device: &Device, action: &str, _: Option<bool>) -> Result<()> {
-        let helper = camera_helper().ok_or("Módulo de câmera ausente nesta instalação")?;
-        let id = device.id.strip_prefix("macos.camera:").ok_or("Câmera inválida")?;
-        process::run(&helper.to_string_lossy(), &["execute", id, action], Duration::from_secs(90)).map(|_| ())
-    }
-
     fn lock(&self) -> Result<()> {
         if screen_locked() {
             return Ok(());
@@ -590,35 +441,6 @@ impl Platform for Mac {
     }
 }
 
-fn dock_item(item: &plist::Value) -> Option<App> {
-    let tile = item.as_dictionary()?.get("tile-data")?.as_dictionary()?;
-    let url = tile.get("file-data")?.as_dictionary()?.get("_CFURLString")?.as_string()?;
-    let path = percent_decode(url.strip_prefix("file://").unwrap_or(url)).trim_end_matches('/').to_string();
-    if !path.to_lowercase().ends_with(".app") {
-        return None;
-    }
-    let stem = || Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned());
-    let name = tile.get("file-label").and_then(|v| v.as_string()).map(String::from).or_else(stem)?;
-    Some(App { name: name.clone(), app_name: name, bundle_path: Some(path), dock_index: -1, ..Default::default() })
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = (bytes[i] == b'%').then(|| text.get(i + 1..i + 3)).flatten();
-        if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-            out.push(value);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn collect_apps(root: &Path, depth: u32, found: &mut Vec<(String, String)>) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for path in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
@@ -629,48 +451,6 @@ fn collect_apps(root: &Path, depth: u32, found: &mut Vec<(String, String)>) {
             collect_apps(&path, depth - 1, found);
         }
     }
-}
-
-fn camera_helper() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok()?.parent()?.join("control-desk-camera");
-    beside.is_file().then_some(beside)
-}
-
-fn parse_cameras(raw: &str) -> Result<Vec<Device>> {
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(raw).map_err(|_| "Resposta inválida do módulo de câmera")?;
-    let text = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), String::from);
-    Ok(rows
-        .iter()
-        .filter_map(|row| {
-            let settings: std::collections::BTreeMap<String, String> =
-                row["settings"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect();
-            let capabilities: Vec<String> = row["capabilities"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c.as_str())
-                .filter(|c| *c == "REQUEST_CAMERA_ACCESS" || CAMERA_MODES.contains(c))
-                .map(String::from)
-                .collect();
-            let notice = match settings.get("authorization").map(String::as_str) {
-                Some("authorized") if capabilities.is_empty() => "A câmera não oferece modos configuráveis.",
-                Some("authorized") => "Outros aplicativos podem alterar essas configurações.",
-                Some("restricted") => "Acesso à câmera restrito por uma política do Mac.",
-                _ => "Autorize a câmera no Mac para ver todos os controles. Nenhum vídeo é capturado.",
-            };
-            Some(Device {
-                id: format!("macos.camera:{}", row["id"].as_str()?),
-                name: row["name"].as_str()?.into(),
-                kind: CAMERA.into(),
-                adapter: "macos.camera".into(),
-                capabilities,
-                notice: Some(notice.into()),
-                settings,
-                ..Default::default()
-            })
-        })
-        .collect())
 }
 
 /// Presses and releases a key. `text`, when present, replaces what the key would type.
@@ -899,12 +679,10 @@ mod audio {
                     id: format!("{ADAPTER}:{label}:{uid}"),
                     name: name.clone(),
                     kind: kind.into(),
-                    adapter: ADAPTER.into(),
                     capabilities,
                     muted: mute.map(|m| m != 0),
                     level: volume.and_then(|a| read::<f32>(id, a)).map(|v| (v * 100.0).round() as i32),
                     is_default: Some(read::<u32>(SYSTEM, at(default, GLOBAL)) == Some(id)),
-                    ..Default::default()
                 });
             }
         }
@@ -931,22 +709,6 @@ mod audio {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_dock_urls() {
-        assert_eq!(
-            percent_decode("/Applications/Visual%20Studio%20Code.app/"),
-            "/Applications/Visual Studio Code.app/"
-        );
-        assert_eq!(percent_decode("100%/é%C3%A9"), "100%/éé");
-    }
-
-    #[test]
-    fn picks_the_monitor_with_most_of_the_window() {
-        let screens = [Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, Rect { x: 100.0, y: 0.0, w: 100.0, h: 100.0 }];
-        assert_eq!(monitor_of(Rect { x: 80.0, y: 0.0, w: 60.0, h: 50.0 }, &screens), 2);
-        assert_eq!(monitor_of(Rect { x: 900.0, y: 0.0, w: 60.0, h: 50.0 }, &screens), 1);
-    }
 
     #[test]
     fn finds_what_locks_and_what_blocks_sleep() {

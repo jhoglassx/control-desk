@@ -271,8 +271,8 @@ class DeckViewModelTest {
     }
 
     private suspend fun TestScope.use(name: String?, path: String? = name?.let { "/apps/$it" }) {
-        val finder = RunningApp("Outro", "Outro", isActive = false)
-        realtime.emitApps(listOf(finder) + listOfNotNull(name?.let { RunningApp(it, it, isActive = true, bundlePath = path) }))
+        val finder = RunningApp("Outro", isActive = false)
+        realtime.emit(AgentRealtimeEvent.Apps(listOf(finder) + listOfNotNull(name?.let { RunningApp(it, isActive = true, bundlePath = path) })))
         runCurrent()
     }
 

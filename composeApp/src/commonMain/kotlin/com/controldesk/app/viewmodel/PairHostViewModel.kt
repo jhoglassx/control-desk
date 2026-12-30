@@ -83,13 +83,13 @@ class PairHostViewModel(
         }
     }
 
-    fun pair(onPaired: () -> Unit) {
+    fun pair(onPaired: (PairedHost) -> Unit) {
         val state = _uiState.value
         viewModelScope.launch {
             _uiState.update { it.copy(isPairing = true, errorMessage = null, successMessage = null) }
             val result = pairHost(state.name, state.host, state.port, state.pin, state.osType)
             result.fold(
-                onSuccess = {
+                onSuccess = { host ->
                     _uiState.update {
                         it.copy(
                             isPairing = false,
@@ -98,7 +98,7 @@ class PairHostViewModel(
                             successMessage = "Pareado com sucesso",
                         )
                     }
-                    onPaired()
+                    onPaired(host)
                 },
                 onFailure = { error ->
                     _uiState.update {

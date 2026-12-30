@@ -1,6 +1,5 @@
 package com.controldesk.domain.usecase
 
-import com.controldesk.domain.model.GridButton
 import com.controldesk.domain.model.OsType
 import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.repository.HostPreferences
@@ -33,43 +32,19 @@ class PairHostUseCase(
         }
         return runCatching {
             val pairing = remote.pair(trimmedHost, portInt, trimmedPin)
-            val system = pairing.osType ?: osType
             val hosts = preferences.getHosts()
             val id = "$trimmedHost:$portInt"
-            val existing = hosts.find { it.id == id }
-            val paired = existing?.copy(
-                name = trimmedName,
-                osType = system,
-                token = pairing.token,
-            ) ?: PairedHost(
+            val paired = PairedHost(
                 id = id,
                 name = trimmedName,
                 host = trimmedHost,
                 port = portInt,
-                osType = system,
-                sortOrder = hosts.size,
+                osType = pairing.osType ?: osType,
+                sortOrder = hosts.find { it.id == id }?.sortOrder ?: hosts.size,
                 token = pairing.token,
-                buttons = DefaultButtonTemplates.forNewHost(),
             )
             preferences.saveHost(paired)
             paired
         }
     }
-}
-
-object DefaultButtonTemplates {
-    fun forNewHost(): List<GridButton> = listOf(
-        GridButton(
-            id = "tpl-vol-up",
-            label = "VOL+",
-            actionType = com.controldesk.domain.model.ActionType.REMOTE_VOLUME,
-            payload = mapOf("delta" to "5"),
-        ),
-        GridButton(
-            id = "tpl-mic",
-            label = "MIC",
-            actionType = com.controldesk.domain.model.ActionType.REMOTE_MIC_MUTE,
-            payload = mapOf("toggle" to "true"),
-        ),
-    )
 }

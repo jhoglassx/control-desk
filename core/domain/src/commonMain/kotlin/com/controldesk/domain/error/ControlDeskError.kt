@@ -7,12 +7,8 @@ sealed class ControlDeskError(message: String) : Exception(message) {
 
     companion object {
         const val SESSION_EXPIRED =
-            "Sessão expirada. Vá em + Parear, use o PIN do agente e pareie o PC de novo."
+            "Este aparelho não está mais conectado a este computador. Em Configurações, conecte de novo com o PIN."
         const val AGENT_OFFLINE =
             "Agente offline. Abra o Control Desk no computador."
-        const val EMPTY_WINDOWS =
-            "Nenhuma janela detectada. No computador, abra o Control Desk e permita o controle de janelas."
-        const val ACCESSIBILITY_OFF =
-            "No computador, abra o Control Desk e permita o controle de janelas."
     }
 }

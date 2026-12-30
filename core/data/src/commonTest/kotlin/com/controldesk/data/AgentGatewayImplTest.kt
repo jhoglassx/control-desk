@@ -1,12 +1,15 @@
 package com.controldesk.data
 
 import com.controldesk.data.network.installControlDeskPlugins
+import com.controldesk.domain.model.ConnectedDevice
+import com.controldesk.domain.model.DeviceKind
 import com.controldesk.domain.model.OsType
 import com.controldesk.domain.model.PairedHost
 import com.controldesk.domain.repository.PairingResult
 import com.controldesk.protocol.AgentApiClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -19,57 +22,43 @@ import kotlin.test.assertTrue
 
 class AgentGatewayImplTest {
     private val host = PairedHost("host", "PC", "localhost", 8741, OsType.WINDOWS, 0, "token")
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+
+    private fun api(answer: MockRequestHandler) = AgentApiClient(HttpClient(MockEngine(answer)) { installControlDeskPlugins() })
 
     @Test
     fun refusalShowsTheReasonGivenByTheAgent() = runTest {
-        val client = HttpClient(MockEngine {
-            respond("""{"ok":false,"message":"Este navegador não está instalado"}""", HttpStatusCode.InternalServerError)
-        }) { installControlDeskPlugins() }
-        val error = runCatching { AgentGatewayImpl(AgentApiClient(client)).openBrowser(host, "https://example.com") }
-        assertEquals("Este navegador não está instalado", error.exceptionOrNull()?.message)
-        client.close()
+        val api = api { respond("""{"ok":false,"message":"A pasta não existe"}""", HttpStatusCode.InternalServerError) }
+        val error = runCatching { AgentGatewayImpl(api).browseMacFiles(host) }
+        assertEquals("A pasta não existe", error.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun listsOnlyKnownAudioDevices() = runTest {
+        val api = api { request ->
+            assertEquals("Bearer token", request.headers[HttpHeaders.Authorization])
+            respond(
+                """{"devices":[{"id":"1","name":"Mic","kind":"AUDIO_INPUT","muted":false},{"id":"2","name":"Webcam","kind":"CAMERA"}]}""",
+                headers = json,
+            )
+        }
+        assertEquals(listOf(ConnectedDevice("1", "Mic", DeviceKind.AUDIO_INPUT)), AgentGatewayImpl(api).loadDevices(host))
     }
 
     @Test
     fun pairingLearnsTheOperatingSystem() = runTest {
-        val client = HttpClient(MockEngine { request ->
+        val api = api { request ->
             val body = if (request.url.encodedPath == "/health") """{"ok":true,"os":"windows"}""" else """{"ok":true,"token":"t"}"""
-            respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
-        }) { installControlDeskPlugins() }
-        assertEquals(PairingResult("t", OsType.WINDOWS), PairHostRemoteImpl(AgentApiClient(client)).pair("localhost", 8741, "123456"))
-        client.close()
+            respond(body, headers = json)
+        }
+        assertEquals(PairingResult("t", OsType.WINDOWS), PairHostRemoteImpl(api).pair("localhost", 8741, "123456"))
     }
 
     @Test
     fun cancellationIsPropagatedWithoutBeingMappedToAgentError() = runTest {
         val cancellation = CancellationException("Host selection changed")
-        val client = HttpClient(MockEngine { throw cancellation }) {
-            installControlDeskPlugins()
-        }
-        val gateway = AgentGatewayImpl(AgentApiClient(client))
-
-        try {
-            val thrown = runCatching {
-                gateway.setVolume(
-                    host = PairedHost(
-                        id = "host",
-                        name = "Mac",
-                        host = "localhost",
-                        port = 8741,
-                        osType = OsType.MACOS,
-                        sortOrder = 0,
-                        token = "token",
-                    ),
-                    level = 50,
-                    delta = null,
-                    mute = null,
-                )
-            }.exceptionOrNull()
-
-            assertTrue(thrown is CancellationException)
-            assertEquals(cancellation.message, thrown?.message)
-        } finally {
-            client.close()
-        }
+        val thrown = runCatching { AgentGatewayImpl(api { throw cancellation }).loadInstalledApps(host) }.exceptionOrNull()
+        assertTrue(thrown is CancellationException)
+        assertEquals(cancellation.message, thrown.message)
     }
 }

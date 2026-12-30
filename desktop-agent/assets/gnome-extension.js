@@ -50,7 +50,6 @@ class Bridge {
                 desktop: info ? info.get_filename() : null,
                 active: window.has_focus(),
                 minimized: window.minimized,
-                monitor: window.get_monitor() + 1,
             };
         }));
     }
